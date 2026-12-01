@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Home Net Watch</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='%232f6fdf'/><path d='M8 17a8 8 0 0 1 16 0' stroke='white' stroke-width='3' fill='none' stroke-linecap='round'/><circle cx='16' cy='19' r='3' fill='white'/></svg>">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="logo" aria-hidden="true"></span>
+      <span>Home Net Watch</span>
+    </div>
+    <nav>
+      <a href="#/" data-nav="devices">Devices</a>
+      <a href="#/live" data-nav="live">Live</a>
+      <a href="#/search" data-nav="search">Search</a>
+      <a href="#/watch" data-nav="watch">Watch list</a>
+      <a href="#/blocking" data-nav="blocking">Blocking</a>
+      <a href="#/setup" data-nav="setup">Setup</a>
+    </nav>
+    <div id="status" class="status" title="">…</div>
+  </header>
+  <div id="downtime" class="downtime" hidden></div>
+  <main id="view"></main>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

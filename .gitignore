@@ -1,0 +1,9 @@
+node_modules/
+data/
+# Personal notes and one-off scripts for one particular home (never published)
+UNDO.md
+PI-PLAN.md
+scripts/local/
+*.log
+.env
+dist/
