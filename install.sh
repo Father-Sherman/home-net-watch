@@ -70,9 +70,9 @@ main() {
   fi
 
   say "4/6  Downloading Home Net Watch"
-  local work
-  work=$(mktemp -d)
-  trap 'rm -rf "$work"' EXIT
+  WORK=$(mktemp -d)
+  trap 'rm -rf "${WORK:-}"' EXIT
+  local work=$WORK
   if [ -n "${HNW_SOURCE:-}" ]; then
     tar -xzf "$HNW_SOURCE" -C "$work"   # for testing a release file before publishing it
   else
@@ -106,16 +106,17 @@ main() {
 
   local ip
   ip=$(pi_address)
+  [ -n "$ip" ] || ip="THE-PI-ADDRESS"
   say "Done. Home Net Watch is running."
   cat <<EOF
 
-  Dashboard:  https://${ip:-<this Pi's address>}   (from a phone or computer on your home network)
+  Dashboard:  https://$ip   (from a phone or computer on your home network)
 
   Next steps (details in the install guide: https://github.com/$REPO/blob/main/docs/INSTALL.md):
-   1. Reserve this Pi's address (${ip:-see your router}) in your router, so it never changes.
-   2. In your router, set the home network's DNS server to ${ip:-this Pi's address}.
-   3. On each phone or computer you'll check from, open http://${ip:-<address>}/homenetwatch-ca.crt and install
-      that certificate (the guide shows how), then open https://${ip:-<address>} and sign in.
+   1. Reserve this Pi's address ($ip) in your router, so it never changes.
+   2. In your router, set the home network's DNS server to $ip.
+   3. On each phone or computer you'll check from, open http://$ip/homenetwatch-ca.crt and install
+      that certificate (the guide shows how), then open https://$ip and sign in.
 
   To update later, run the same install command again.
 EOF
