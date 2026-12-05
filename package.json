@@ -1,6 +1,6 @@
 {
   "name": "home-net-watch",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "description": "A Raspberry Pi DNS filter for families: see which sites and apps each device uses, block categories, set rules and daily time limits.",
