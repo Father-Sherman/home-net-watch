@@ -96,6 +96,12 @@ export const config = {
         // Blocks the services browsers and apps use to send lookups around Home Net Watch.
         url: 'https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/doh-vpn-proxy-bypass-onlydomains.txt',
       },
+      {
+        id: 'gambling',
+        name: 'Gambling and betting sites',
+        // HaGeZi DNS Blocklists, "Gambling" full list (domains only, each also covers its subdomains). About 12 MB.
+        url: 'https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/gambling-onlydomains.txt',
+      },
     ],
   },
   /**
