@@ -86,6 +86,21 @@ describe('time limits', () => {
     expect(w.blocks('www.roblox.com', KID, noon)).toBeNull();
   });
 
+  it('knows which sites a limit is counting for which device, used up or not', () => {
+    const s = setup();
+    s.addTimeLimit({ targetType: 'app', target: 'YouTube', device: KID, minutes: 500, days: 127, enabled: true });
+    s.addTimeLimit({ targetType: 'domain', target: 'roblox.com', device: null, minutes: 500, days: 127, enabled: true });
+    s.addTimeLimit({ targetType: 'domain', target: 'tiktok.com', device: KID, minutes: 5, days: 127, enabled: false });
+    const w = new LimitWatch(s);
+    w.refresh(noon);
+    expect(w.watches('rr1---sn-x.googlevideo.com', KID, [], noon)).toBe(true);
+    expect(w.watches('www.youtube.com', OTHER, [], noon)).toBe(false);
+    expect(w.watches('www.roblox.com', OTHER, [], noon)).toBe(true);
+    expect(w.watches('www.roblox.com', OTHER, [OTHER], noon)).toBe(false); // skip list
+    expect(w.watches('www.tiktok.com', KID, [], noon)).toBe(false); // switched off
+    expect(w.watches('www.google.com', KID, [], noon)).toBe(false);
+  });
+
   it('leaves skip-list devices out of "each device" limits', () => {
     const s = setup();
     s.setBlockSettings({ ...DEFAULT_SETTINGS, exempt: [KID] });

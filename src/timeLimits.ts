@@ -121,6 +121,16 @@ export class LimitWatch {
     }
   }
 
+  /**
+   * Whether a limit is counting this site or app for this device today (used or not).
+   * Pass the skip list so "each device" limits leave those devices alone.
+   */
+  watches(domain: string, device: string, exempt: readonly string[], now = new Date()): boolean {
+    return this.limits.some((l) => l.enabled && appliesToday(l, now)
+      && (l.device === null ? !exempt.includes(device) : l.device === device)
+      && limitMatchesDomain(l, domain));
+  }
+
   /** The used-up limit that blocks this lookup, if any. */
   blocks(domain: string, device: string, now = new Date()): TimeLimit | null {
     if (!this.usedUp.size || localDate(now) !== this.date) return null; // a new day starts fresh

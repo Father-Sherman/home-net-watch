@@ -45,6 +45,7 @@ let blockRules = store.blockRules();
 let blockSettings = store.blockSettings();
 // Daily time limits: recounted every minute (and when limits change) from the saved lookups.
 const limitWatch = new LimitWatch(store);
+const LIMIT_TTL = 30;
 function reloadBlocking() {
   blockRules = store.blockRules();
   blockSettings = store.blockSettings();
@@ -70,6 +71,8 @@ try {
         const l = limitWatch.blocks(domain, device);
         return l && (l.device !== null || !blockSettings.exempt.includes(device)) ? l : null; // "each device" skips the skip list
       }),
+    // Sites under a time limit: devices may remember the answer for only LIMIT_TTL seconds (see ProxyOptions.maxTtl).
+    maxTtl: (name, clientIp) => (limitWatch.watches(name, devices.resolve(clientIp).key, blockSettings.exempt) ? LIMIT_TTL : null),
     onLookup: (e) => {
       const c = classify(e.name);
       const who = devices.resolve(e.clientIp);

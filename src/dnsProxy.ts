@@ -30,6 +30,11 @@ export interface ProxyOptions {
   allowClient?: (ip: string) => boolean;
   /** Blocking / SafeSearch decision for each lookup. Defaults to forwarding everything. */
   decide?: (name: string, qtype: string, clientIp: string) => Decision;
+  /**
+   * Longest time (seconds) a device may remember an answer, or null for no change. Used for sites under a daily
+   * time limit: a short lifetime makes the device keep asking while it's in use, so use is counted and the limit bites quickly.
+   */
+  maxTtl?: (name: string, clientIp: string) => number | null;
 }
 
 /** Short TTL so that lifting a block takes effect within a minute. */
@@ -56,6 +61,42 @@ export function blockedResponse(msg: Buffer, nxdomain = false): Buffer | null {
     });
   } catch {
     return null;
+  }
+}
+
+/**
+ * The same answer with every answer/authority record lifetime cut to at most maxTtl seconds. The lifetimes are
+ * overwritten in place, so the answer keeps its exact size and everything else in it. Returned unchanged if it
+ * can't be read.
+ */
+export function capTtl(resp: Buffer, maxTtl: number): Buffer {
+  try {
+    const out = Buffer.from(resp);
+    const skipName = (o: number): number => {
+      for (;;) {
+        const len = out[o];
+        if (len === undefined) throw new Error('short');
+        if (len === 0) return o + 1;
+        if ((len & 0xc0) === 0xc0) return o + 2; // pointer to a name earlier in the message
+        if (len & 0xc0) throw new Error('bad label');
+        o += 1 + len;
+      }
+    };
+    const qd = out.readUInt16BE(4);
+    const records = out.readUInt16BE(6) + out.readUInt16BE(8); // answers + authorities (not the EDNS section)
+    let o = 12;
+    for (let i = 0; i < qd; i++) o = skipName(o) + 4;
+    for (let i = 0; i < records; i++) {
+      o = skipName(o);
+      const ttlAt = o + 4;
+      const rdLen = out.readUInt16BE(o + 8);
+      if (out.readUInt32BE(ttlAt) > maxTtl) out.writeUInt32BE(maxTtl, ttlAt);
+      o += 10 + rdLen;
+      if (o > out.length) throw new Error('short');
+    }
+    return out;
+  } catch {
+    return resp;
   }
 }
 
@@ -235,6 +276,14 @@ export async function startDnsProxy(opts: ProxyOptions): Promise<RunningProxy> {
         resp = await forward(msg, opts, ask, ip);
       } catch {
         resp = servfailFor(msg);
+      }
+    }
+    if (resp && q && opts.maxTtl && decision.action !== 'block') {
+      try {
+        const max = opts.maxTtl(q.name.toLowerCase().replace(/\.+$/, ''), ip);
+        if (max !== null) resp = capTtl(resp, max);
+      } catch (e) {
+        opts.onError?.(e as Error); // never turn a good answer into a failure
       }
     }
     if (q) {
