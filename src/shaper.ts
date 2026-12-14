@@ -28,13 +28,15 @@ export interface ShaperDeviceSetting {
 export interface ShaperSettings {
   /** Master switch. Off = helper dormant, nothing redirected or shaped. */
   enabled: boolean;
-  /** Internet upload capacity in kbit/s, used as the shaper's line rate. 0 = unknown. */
+  /** Internet download capacity in kbit/s. 0 = unknown (priority can't bite until set). */
+  downlinkKbit: number;
+  /** Internet upload capacity in kbit/s. 0 = unknown. */
   uplinkKbit: number;
   /** Per-device settings, keyed by device key (its MAC). */
   devices: Record<string, ShaperDeviceSetting>;
 }
 
-export const DEFAULT_SHAPER: ShaperSettings = { enabled: false, uplinkKbit: 0, devices: {} };
+export const DEFAULT_SHAPER: ShaperSettings = { enabled: false, downlinkKbit: 0, uplinkKbit: 0, devices: {} };
 
 export const MIN_CAP_KBIT = 64;          // a sensible floor; below this a link is unusable
 export const MAX_CAP_KBIT = 1_000_000;   // 1 Gbit, the Pi's wired ceiling
@@ -80,10 +82,14 @@ export function sanitizeSettings(raw: Partial<ShaperSettings> | null | undefined
   for (const [key, s] of Object.entries(src)) {
     if (typeof key === 'string' && s && typeof s === 'object') devices[key] = sanitizeDeviceSetting(s);
   }
-  const uplink = Math.round(Number(raw?.uplinkKbit));
+  const speed = (v: unknown) => {
+    const n = Math.round(Number(v));
+    return Number.isFinite(n) && n > 0 ? Math.min(MAX_UPLINK_KBIT, n) : 0;
+  };
   return {
     enabled: !!raw?.enabled,
-    uplinkKbit: Number.isFinite(uplink) && uplink > 0 ? Math.min(MAX_UPLINK_KBIT, uplink) : 0,
+    downlinkKbit: speed(raw?.downlinkKbit),
+    uplinkKbit: speed(raw?.uplinkKbit),
     devices,
   };
 }
@@ -103,6 +109,7 @@ export interface ShaperConfigDevice {
 export interface ShaperConfig {
   enabled: boolean;
   iface: string;
+  downlinkKbit: number;
   uplinkKbit: number;
   devices: ShaperConfigDevice[];
 }
@@ -123,10 +130,11 @@ export function buildShaperConfig(
   const skip = new Set(opts.skip ?? []);
   const devices: ShaperConfigDevice[] = [];
   for (const [key, s] of Object.entries(settings.devices)) {
-    // A suspended device is redirected (and cut off) even when bandwidth control
-    // is off; caps and priority only take effect when it is on.
-    const hasCap = s.downKbit !== null || s.upKbit !== null;
-    const active = s.suspended || (settings.enabled && hasCap);
+    // Being in the list means enrolled: when bandwidth control is on, the device is
+    // steered through the Pi so it can be measured, capped and placed in the priority
+    // order (priority only arbitrates among devices that flow through the Pi). A
+    // suspended device is steered (and cut off) even when bandwidth control is off.
+    const active = s.suspended || settings.enabled;
     if (!active) continue;
     if (skip.has(key)) continue;
     const addr = opts.resolve(key);
@@ -137,6 +145,7 @@ export function buildShaperConfig(
   return {
     enabled: devices.length > 0,
     iface: opts.iface,
+    downlinkKbit: settings.downlinkKbit || 0,
     uplinkKbit: settings.uplinkKbit || 0,
     devices,
   };

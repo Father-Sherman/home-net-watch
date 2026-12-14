@@ -10,7 +10,7 @@ import { APPS } from './domains';
 import { Auth } from './auth';
 import { limitKey, limitStatus, localDate, type TimeLimit } from './timeLimits';
 import { cleanIp, isLocalAddress } from './dnsProxy';
-import { isDefaultSetting, sanitizeDeviceSetting, sanitizeSettings, statsAreFresh, type ShaperSettings, type ShaperStats } from './shaper';
+import { sanitizeDeviceSetting, sanitizeSettings, statsAreFresh, type ShaperSettings, type ShaperStats } from './shaper';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const TYPES: Record<string, string> = {
@@ -255,8 +255,10 @@ export function createHandler(
               priority: 'priority' in b ? b.priority : prev.priority,
               suspended: 'suspended' in b ? b.suspended : prev.suspended,
             });
-            if (isDefaultSetting(merged)) delete devices[key]; // nothing left to store
-            else devices[key] = merged;
+            // Keep the device enrolled once added, even at defaults (priority 3, no
+            // cap): it is still measured and sits in the priority order. The Remove
+            // button (enrolled:false) is the only thing that un-enrolls it.
+            devices[key] = merged;
           }
           const next = sanitizeSettings({ ...cur, devices });
           shaper.save(next);
@@ -318,6 +320,7 @@ export function createHandler(
           const next = sanitizeSettings({
             ...cur,
             enabled: typeof b.enabled === 'boolean' ? b.enabled : cur.enabled,
+            downlinkKbit: b.downlinkKbit ?? cur.downlinkKbit,
             uplinkKbit: b.uplinkKbit ?? cur.uplinkKbit,
           });
           shaper.save(next);

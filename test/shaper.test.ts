@@ -43,7 +43,7 @@ describe('sanitizeSettings', () => {
   });
 
   it('returns a dormant default for null', () => {
-    expect(sanitizeSettings(null)).toEqual({ enabled: false, uplinkKbit: 0, devices: {} });
+    expect(sanitizeSettings(null)).toEqual({ enabled: false, downlinkKbit: 0, uplinkKbit: 0, devices: {} });
   });
 });
 
@@ -99,6 +99,23 @@ describe('buildShaperConfig', () => {
     const c = buildShaperConfig(s, { iface: 'eth0', resolve });
     expect(c.enabled).toBe(false);
     expect(c.devices).toEqual([]);
+  });
+
+  it('enrolls an added device at defaults (priority 3, no cap) once control is on', () => {
+    // Presence in the list means enrolled - it is steered so it can be measured and
+    // placed in the priority order, even with no cap and the default priority.
+    const s = sanitizeSettings({ enabled: true, devices: { [MAC]: { priority: 3 } as never } });
+    const c = buildShaperConfig(s, { iface: 'eth0', resolve });
+    expect(c.enabled).toBe(true);
+    expect(c.devices).toEqual([{ key: MAC, ip: '192.168.0.110', mac: MAC, downKbit: null, upKbit: null, priority: 3, suspended: false }]);
+  });
+
+  it('carries the separate download/upload line speeds into the config', () => {
+    const s = sanitizeSettings({ enabled: true, downlinkKbit: 200000, uplinkKbit: 20000, devices: { [MAC]: { priority: 1 } as never } });
+    const c = buildShaperConfig(s, { iface: 'eth0', resolve });
+    expect(c.downlinkKbit).toBe(200000);
+    expect(c.uplinkKbit).toBe(20000);
+    expect(c.devices[0].priority).toBe(1);
   });
 
   it('still skips a suspended device with no current address', () => {

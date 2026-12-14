@@ -1085,8 +1085,11 @@ async function bandwidthView() {
       <div class="panel" style="margin:10px 0">
         <label class="row"><input type="checkbox" id="bw-enabled" ${settings.enabled ? 'checked' : ''}>
           <span>&nbsp;Turn on bandwidth control</span></label>
-        <label class="small" style="display:block;margin-top:6px">Your internet speed, for priority (Mbps, optional)
-          <input type="number" id="bw-uplink" min="1" step="1" value="${settings.uplinkKbit ? Math.round(settings.uplinkKbit / 1000) : ''}" placeholder="e.g. 100" style="width:6em"></label>
+        <div class="small" style="margin-top:6px">Your internet plan's speed (Mbps) — needed for priority to work:
+          <label style="margin-right:8px">Download <input type="number" id="bw-downlink" min="1" step="1" value="${settings.downlinkKbit ? Math.round(settings.downlinkKbit / 1000) : ''}" placeholder="e.g. 200" style="width:5em"></label>
+          <label>Upload <input type="number" id="bw-uplink" min="1" step="1" value="${settings.uplinkKbit ? Math.round(settings.uplinkKbit / 1000) : ''}" placeholder="e.g. 20" style="width:5em"></label>
+          <div class="hint" style="margin-top:4px">Priority only decides between devices added below. Add each device you want in the pecking order and set its priority — a favored device (1) takes what it needs; others (4–5) yield while it's busy and run full speed when it's idle.</div>
+        </div>
       </div>
       ${rows}
       ${pickable.length ? `<div class="panel row" style="margin-top:10px">
@@ -1096,6 +1099,10 @@ async function bandwidthView() {
     view.querySelector('#bw-enabled').onchange = async (e) => {
       await api('/api/shaper', { method: 'PUT', body: JSON.stringify({ enabled: e.target.checked }) });
       settings.enabled = e.target.checked;
+    };
+    view.querySelector('#bw-downlink').onchange = async (e) => {
+      const r = await api('/api/shaper', { method: 'PUT', body: JSON.stringify({ downlinkKbit: mbpsToKbit(e.target.value) ?? 0 }) });
+      settings.downlinkKbit = r.settings.downlinkKbit;
     };
     view.querySelector('#bw-uplink').onchange = async (e) => {
       const r = await api('/api/shaper', { method: 'PUT', body: JSON.stringify({ uplinkKbit: mbpsToKbit(e.target.value) ?? 0 }) });

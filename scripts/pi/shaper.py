@@ -35,6 +35,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import re
@@ -51,6 +52,10 @@ ETH_P_ARP = 0x0806
 ARP_REFRESH_SEC = 2.0      # how often we remind devices/router of the redirect
 STATS_WRITE_SEC = 1.0      # how often we publish live usage
 RESTORE_BURSTS = 5         # corrective ARP packets sent per side on a clean stop
+# Shape each pipe to a bit under the real line so the queue (and the "who waits"
+# decision) forms on the Pi, not at the modem. Without this headroom the modem is
+# the bottleneck and priority can't do anything. Per-device caps stay exact.
+PIPE_HEADROOM = 0.92
 
 MAC_RE = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
 IP_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
@@ -122,7 +127,7 @@ class Device:
         self.mac = mac.lower()
         self.down_kbit = down_kbit    # None = measure only, no cap
         self.up_kbit = up_kbit
-        self.priority = priority      # 0 = highest priority, larger = lower
+        self.priority = priority      # 1 = highest (served first on a busy line) .. 5 = lowest
         self.suspended = suspended    # True = internet cut off for this device
         self.classid = 0              # assigned when shaping is built (not for suspended)
 
@@ -135,9 +140,16 @@ class Config:
         # the Pi's own routing/neighbour tables so the app never has to track it.
         self.router_ip = raw.get("routerIp") or detect_gateway_ip() or ""
         self.router_mac = (raw.get("routerMac") or (detect_mac(self.router_ip) if self.router_ip else "") or "").lower()
-        # Total internet upload capacity in kbit/s; used as the shaper's line rate.
-        # Falls back to a high value so an uncapped device is never throttled.
+        # Real internet capacity in kbit/s, download and upload. These are what let
+        # priority actually bite: the shaper caps the pipes just under them so the
+        # queue (and the "who goes first" decision) lives on the Pi, not at the modem.
+        # Unset (0) falls back to a high value, so caps still work but priority can't -
+        # there is no contention to arbitrate until the real speeds are entered.
+        self.downlink_kbit = int(raw.get("downlinkKbit") or 1_000_000)
         self.uplink_kbit = int(raw.get("uplinkKbit") or 1_000_000)
+        # The LAN subnet, used to send all remaining local traffic to the low-priority
+        # default classes so it yields to prioritized devices.
+        self.lan_cidr = detect_lan_cidr(self.iface, self.router_ip)
         self.devices: list[Device] = []
         for d in raw.get("devices", []):
             if not (valid_ip(d.get("ip", "")) and valid_mac(d.get("mac", ""))):
@@ -255,6 +267,23 @@ def detect_gateway_ip() -> str:
         return ""
 
 
+def detect_lan_cidr(iface: str, fallback_ip: str = "") -> str:
+    """The Pi's local subnet in CIDR form (e.g. 192.168.0.0/24), from the iface's
+    own address. Falls back to a /24 around the router if that can't be read."""
+    try:
+        res = subprocess.run(["ip", "-o", "-f", "inet", "addr", "show", iface],
+                             capture_output=True, text=True)
+        m = re.search(r"inet (\d{1,3}(?:\.\d{1,3}){3})/(\d{1,2})", res.stdout)
+        if m:
+            return str(ipaddress.ip_network(f"{m.group(1)}/{m.group(2)}", strict=False))
+    except Exception:
+        pass
+    if valid_ip(fallback_ip):
+        a = fallback_ip.split(".")
+        return f"{a[0]}.{a[1]}.{a[2]}.0/24"
+    return ""
+
+
 def detect_mac(ip: str) -> str:
     """The hardware address the Pi has learned for `ip`, from `ip neigh`.
     Pings once first so the neighbour entry is present."""
@@ -326,19 +355,32 @@ class Sysctls:
 # traffic shaping (tc HTB on the single NIC's egress)
 # --------------------------------------------------------------------------
 #
-# Both directions of a forwarded device's traffic leave the Pi on eth0, so one
-# HTB tree on eth0 can measure and cap both:
-#   download to a device  = packets whose destination is the device  (match ip dst)
-#   upload from a device   = packets whose source is the device       (match ip src)
-# Each enrolled device gets two leaf classes (download, upload). Uncapped devices
-# still get classes (ceil = line rate) so we can measure them. Everything else -
-# the Pi's own traffic and non-enrolled devices - falls to the default class and
-# is never touched.
+# Both directions of a forwarded device's traffic leave the Pi on eth0, so one HTB
+# tree on eth0 measures and shapes both - but download and upload are separate pipes
+# (an internet link is usually faster down than up), so we model them separately:
+#
+#   root 1:1
+#    |- download pipe 1:10  (ceil = real downlink)   <- packets to a LAN device
+#    |   |- 1:11  default-down  (prio 6, the Pi's own + unmanaged traffic)
+#    |   |- 1:40,1:42,...  one per enrolled device   (prio = device.priority)
+#    |- upload pipe   1:20  (ceil = real uplink)      <- packets from a LAN device
+#        |- 1:21  default-up    (prio 6)
+#        |- 1:41,1:43,...  one per enrolled device    (prio = device.priority)
+#
+# Each device's leaves have a tiny guaranteed rate and a ceiling of the whole pipe
+# (or its cap). On a busy line HTB serves the lowest-prio-number classes first, so a
+# priority-1 device grabs all the spare capacity while a priority-5 device (and the
+# default class) get only the scraps - which is how one device is favored and the
+# others starved. Priority only means something when the pipe ceilings are set to
+# the real line speed; otherwise the pipes sit at 1 Gbit and nothing ever contends.
 
 class Shaper:
-    def __init__(self, iface: str, uplink_kbit: int, dry: bool = False):
+    def __init__(self, iface: str, downlink_kbit: int, uplink_kbit: int,
+                 lan_cidr: str = "", dry: bool = False):
         self.iface = iface
+        self.downlink = max(1000, downlink_kbit)
         self.uplink = max(1000, uplink_kbit)
+        self.lan_cidr = lan_cidr or ""
         self.dry = dry
         self.built = False
 
@@ -352,33 +394,55 @@ class Shaper:
 
     def build(self, devices: list[Device]):
         self.teardown()
-        line = self.uplink
-        self._tc(["qdisc", "add", "dev", self.iface, "root", "handle", "1:", "htb", "default", "9999"])
+        # Pipe ceilings sit just under the real line (headroom) so the Pi is the
+        # bottleneck and priority can bite; device caps below stay exact.
+        down = max(1000, int(self.downlink * PIPE_HEADROOM))
+        up = max(1000, int(self.uplink * PIPE_HEADROOM))
+        total = down + up
         # Explicit quantum (~1 MTU) on every class so HTB does not warn about, or
         # mis-size, the quantum it would otherwise derive from the rate.
         q = ["quantum", "1514"]
+        # Unmatched packets (non-IP) fall to the default-up leaf.
+        self._tc(["qdisc", "add", "dev", self.iface, "root", "handle", "1:", "htb", "default", "21"])
         self._tc(["class", "add", "dev", self.iface, "parent", "1:", "classid", "1:1",
-                  "htb", "rate", f"{line}kbit", "ceil", f"{line}kbit"] + q)
-        # default class for everything we don't manage - full line rate, lowest priority
-        self._tc(["class", "add", "dev", self.iface, "parent", "1:1", "classid", "1:9999",
-                  "htb", "rate", f"{line}kbit", "ceil", f"{line}kbit", "prio", "7"] + q)
+                  "htb", "rate", f"{total}kbit", "ceil", f"{total}kbit"] + q)
+        # the two direction pipes
+        self._tc(["class", "add", "dev", self.iface, "parent", "1:1", "classid", "1:10",
+                  "htb", "rate", f"{down}kbit", "ceil", f"{down}kbit"] + q)
+        self._tc(["class", "add", "dev", self.iface, "parent", "1:1", "classid", "1:20",
+                  "htb", "rate", f"{up}kbit", "ceil", f"{up}kbit"] + q)
+        # tiny guaranteed floors so a starved class still passes acks/DNS
+        floor_d = max(64, down // 1000)
+        floor_u = max(64, up // 1000)
+        # lowest-priority default leaves (the Pi's own traffic, unmanaged LAN traffic)
+        self._tc(["class", "add", "dev", self.iface, "parent", "1:10", "classid", "1:11",
+                  "htb", "rate", f"{floor_d}kbit", "ceil", f"{down}kbit", "prio", "6"] + q)
+        self._tc(["class", "add", "dev", self.iface, "parent", "1:20", "classid", "1:21",
+                  "htb", "rate", f"{floor_u}kbit", "ceil", f"{up}kbit", "prio", "6"] + q)
+        self._tc(["qdisc", "add", "dev", self.iface, "parent", "1:11", "fq_codel"])
+        self._tc(["qdisc", "add", "dev", self.iface, "parent", "1:21", "fq_codel"])
+        # subnet catch-all -> default leaves (prio 2, tried after device-specific prio 1)
+        if self.lan_cidr:
+            self._tc(["filter", "add", "dev", self.iface, "parent", "1:", "protocol", "ip",
+                      "prio", "2", "u32", "match", "ip", "dst", self.lan_cidr, "flowid", "1:11"])
+            self._tc(["filter", "add", "dev", self.iface, "parent", "1:", "protocol", "ip",
+                      "prio", "2", "u32", "match", "ip", "src", self.lan_cidr, "flowid", "1:21"])
 
-        cid = 10
+        cid = 40
         for dev in devices:
             dev.classid = cid
-            down = dev.down_kbit or line
-            up = dev.up_kbit or line
-            # a small guaranteed rate so an idle device still gets served promptly
-            guar = max(32, min(256, line // 100))
-            # download leaf (classid 1:cid), upload leaf (classid 1:cid+1)
-            self._tc(["class", "add", "dev", self.iface, "parent", "1:1", "classid", f"1:{cid}",
-                      "htb", "rate", f"{guar}kbit", "ceil", f"{down}kbit", "prio", str(dev.priority)] + q)
-            self._tc(["class", "add", "dev", self.iface, "parent", "1:1", "classid", f"1:{cid+1}",
-                      "htb", "rate", f"{guar}kbit", "ceil", f"{up}kbit", "prio", str(dev.priority)] + q)
-            # fq_codel under each leaf keeps latency low within the cap
+            down_ceil = min(dev.down_kbit or down, down)
+            up_ceil = min(dev.up_kbit or up, up)
+            prio = str(dev.priority)
+            # download leaf under the download pipe, upload leaf under the upload pipe
+            self._tc(["class", "add", "dev", self.iface, "parent", "1:10", "classid", f"1:{cid}",
+                      "htb", "rate", f"{floor_d}kbit", "ceil", f"{down_ceil}kbit", "prio", prio] + q)
+            self._tc(["class", "add", "dev", self.iface, "parent", "1:20", "classid", f"1:{cid+1}",
+                      "htb", "rate", f"{floor_u}kbit", "ceil", f"{up_ceil}kbit", "prio", prio] + q)
             self._tc(["qdisc", "add", "dev", self.iface, "parent", f"1:{cid}", "fq_codel"])
             self._tc(["qdisc", "add", "dev", self.iface, "parent", f"1:{cid+1}", "fq_codel"])
-            # filters: dst=device -> download leaf, src=device -> upload leaf
+            # device-specific filters (prio 1 beats the subnet catch-all):
+            # dst=device -> its download leaf, src=device -> its upload leaf
             self._tc(["filter", "add", "dev", self.iface, "parent", "1:", "protocol", "ip",
                       "prio", "1", "u32", "match", "ip", "dst", f"{dev.ip}/32", "flowid", f"1:{cid}"])
             self._tc(["filter", "add", "dev", self.iface, "parent", "1:", "protocol", "ip",
@@ -511,12 +575,13 @@ class Runner:
 
         self.sysctls = Sysctls(self.iface, self.dry)
         self.sysctls.enable()
-        self.shaper = Shaper(self.iface, cfg.uplink_kbit, self.dry)
+        self.shaper = Shaper(self.iface, cfg.downlink_kbit, cfg.uplink_kbit, cfg.lan_cidr, self.dry)
         self.shaper.build(shaped)          # suspended devices are dropped, not shaped
         self.firewall = Firewall(self.dry)
         self.firewall.apply([d.ip for d in suspended])
         self.arp = Arp(self.iface, self.dry)   # redirect ALL (shaped + suspended) through the Pi
-        log(f"active: {len(shaped)} shaped, {len(suspended)} suspended on {self.iface}; line {cfg.uplink_kbit} kbit")
+        log(f"active: {len(shaped)} shaped, {len(suspended)} suspended on {self.iface}; "
+            f"down {cfg.downlink_kbit} up {cfg.uplink_kbit} kbit; lan {cfg.lan_cidr}")
 
     def _write_dormant_stats(self):
         if self.dry:
@@ -627,7 +692,7 @@ def main():
         # Create every piece so leftover shaping/firewall/ARP is cleared unconditionally.
         r.arp = Arp(cfg.iface, False) if cfg.active() else None
         r.sysctls = Sysctls(cfg.iface, False)
-        r.shaper = Shaper(cfg.iface, cfg.uplink_kbit, False)
+        r.shaper = Shaper(cfg.iface, cfg.downlink_kbit, cfg.uplink_kbit, cfg.lan_cidr, False)
         r.firewall = Firewall(False)
         r._teardown_active()
         log("teardown complete")
@@ -642,7 +707,7 @@ def main():
             print("  would set kernel forwarding on, ICMP redirects off:")
             Sysctls(cfg.iface, True).enable()
             print("  would build shaping:")
-            Shaper(cfg.iface, cfg.uplink_kbit, True).build(shaped)
+            Shaper(cfg.iface, cfg.downlink_kbit, cfg.uplink_kbit, cfg.lan_cidr, True).build(shaped)
             if suspended:
                 print("  would cut internet (drop forwarded traffic) for:")
                 Firewall(True).apply([d.ip for d in suspended])
