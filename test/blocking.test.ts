@@ -60,6 +60,14 @@ describe('decide', () => {
     expect(decide('www.tiktok.com', 'parent', rules, s)).toEqual({ action: 'forward' });
     expect(decide('www.tiktok.com', 'kid', [rule({ enabled: false })], s)).toEqual({ action: 'forward' });
   });
+  it('study gate: blocks YouTube when the gate holds, leaves other sites alone', () => {
+    const studyBlocks = (domain: string) => domain.endsWith('youtube.com');
+    expect(decide('www.youtube.com', 'kid', [], s, new Date(), () => null, () => null, studyBlocks))
+      .toEqual({ action: 'block', reason: 'study-gate', list: 'study-gate' });
+    // Scripture sites and everything else are untouched by the gate.
+    expect(decide('www.churchofjesuschrist.org', 'kid', [], s, new Date(), () => null, () => null, studyBlocks))
+      .toEqual({ action: 'forward' });
+  });
   it('rewrites search engines to SafeSearch unless the device is exempt', () => {
     const on = { ...s, safeSearch: true, exempt: ['parent'] };
     expect(decide('www.google.com', 'kid', [], on)).toEqual({ action: 'rewrite', target: 'forcesafesearch.google.com' });

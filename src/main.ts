@@ -14,6 +14,7 @@ import { decide } from './blocking';
 import { BlockList } from './lists';
 import { UptimeWatch, systemEnv } from './uptime';
 import { LimitWatch } from './timeLimits';
+import { StudyWatch } from './studyGate';
 import { ShaperController } from './shaper';
 
 const store = new Store(config.dbPath);
@@ -47,6 +48,11 @@ let blockSettings = store.blockSettings();
 // Daily time limits: recounted every minute (and when limits change) from the saved lookups.
 const limitWatch = new LimitWatch(store);
 const LIMIT_TTL = 30;
+// "Study the scriptures first": per-device YouTube gate, recounted on the same cadence.
+const studyWatch = new StudyWatch({
+  studyGates: () => blockSettings.studyGate ?? {},
+  studyHits: (from) => store.studyHits(from),
+});
 
 // Bandwidth shaping: the controller keeps the privileged helper's config file in
 // step with the saved settings and current device addresses. Linux (the Pi) only.
@@ -72,10 +78,11 @@ function reloadBlocking() {
   blockSettings = store.blockSettings();
   store.flush();
   limitWatch.refresh();
+  studyWatch.refresh();
   syncShaper();
 }
 reloadBlocking();
-setInterval(() => { store.flush(); limitWatch.refresh(); }, 60_000);
+setInterval(() => { store.flush(); limitWatch.refresh(); studyWatch.refresh(); }, 60_000);
 // Record of times the Pi was off, unplugged, or Home Net Watch was stopped (shown on the dashboard).
 const uptime = new UptimeWatch(store, systemEnv());
 const info: ServerInfo = { dnsListening: false, dnsError: null, upstreams: config.upstreams, startedAt: Date.now(), platform: process.platform, uptime,
@@ -92,9 +99,14 @@ try {
       (domain, device) => {
         const l = limitWatch.blocks(domain, device);
         return l && (l.device !== null || !blockSettings.exempt.includes(device)) ? l : null; // "each device" skips the skip list
-      }),
-    // Sites under a time limit: devices may remember the answer for only LIMIT_TTL seconds (see ProxyOptions.maxTtl).
-    maxTtl: (name, clientIp) => (limitWatch.watches(name, devices.resolve(clientIp).key, blockSettings.exempt) ? LIMIT_TTL : null),
+      },
+      (domain, device) => studyWatch.blocks(domain, device)),
+    // Sites under a time limit or study gate: devices may remember the answer for only LIMIT_TTL
+    // seconds (see ProxyOptions.maxTtl), so a limit or an earned study gate takes effect quickly.
+    maxTtl: (name, clientIp) => {
+      const key = devices.resolve(clientIp).key;
+      return limitWatch.watches(name, key, blockSettings.exempt) || studyWatch.watches(name, key) ? LIMIT_TTL : null;
+    },
     onLookup: (e) => {
       const c = classify(e.name);
       const who = devices.resolve(e.clientIp);
@@ -104,7 +116,7 @@ try {
       // Hidden search-result pictures are routine too (every image search triggers them).
       // Sites outside an "Approved sites only" list are quiet too: apps try dozens of them on their own.
       // They're listed on the device's page instead, with an Allow button.
-      const quiet = e.outcome === 'blocked' && (e.list === 'ads' || e.list === 'bypass' || e.list === 'search-pictures' || e.list === 'not-approved' || e.list === 'time-limit');
+      const quiet = e.outcome === 'blocked' && (e.list === 'ads' || e.list === 'bypass' || e.list === 'search-pictures' || e.list === 'not-approved' || e.list === 'time-limit' || e.list === 'study-gate');
       store.enqueue({ ts: e.ts, ip: e.clientIp, device: who.key, mac: who.mac, domain: c.domain, site: c.site, app: c.app, background: c.background || quiet, qtype: e.qtype, rcode: e.rcode, blocked: e.outcome === 'blocked', safesearch: e.outcome === 'safesearch', list: e.outcome === 'blocked' ? e.list ?? null : null });
     },
     onError: (err) => console.error('[dns]', err.message),

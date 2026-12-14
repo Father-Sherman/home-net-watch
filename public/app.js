@@ -385,6 +385,7 @@ async function deviceView(key, params) {
     <p class="sub">${esc(deviceSubtitle(d))} · first seen ${when(d.firstSeen)}</p>
 
     ${approvedHtml(data.approved, data.notApproved)}
+    ${studyHtml(data.study, isToday)}
     ${limitsHtml(data.limits, isToday)}
 
     ${calendarHtml(data.days, (dt) => link(dt), isoDate(day))}
@@ -487,6 +488,23 @@ async function deviceView(key, params) {
     const input = e.target.querySelector('input');
     if (input.value.trim()) setApproved({ add: input.value.trim() }, input);
   });
+  const setStudy = async (body, el) => {
+    if (el) el.disabled = true;
+    try {
+      await api(`/api/devices/${encodeURIComponent(key)}/study`, { method: 'PUT', body: JSON.stringify(body) });
+      deviceView(key, params);
+    } catch (err) {
+      if (el) el.disabled = false;
+      if (el && el.type === 'checkbox') el.checked = !el.checked;
+      alert('Could not save. Try again.');
+    }
+  };
+  view.querySelector('#studyOn')?.addEventListener('change', (e) => setStudy({ on: e.target.checked }, e.target));
+  view.querySelector('#studyTarget')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const n = parseInt(view.querySelector('#studyMinutes').value, 10);
+    if (n > 0) setStudy({ minutes: n }, view.querySelector('#studyMinutes'));
+  });
   view.querySelectorAll('[data-allow]').forEach((b) => b.addEventListener('click', () => setApproved({ add: b.dataset.allow }, b)));
   view.querySelectorAll('[data-unallow]').forEach((b) => b.addEventListener('click', () => {
     if (confirm(`Stop allowing ${b.dataset.unallow} on this device?`)) setApproved({ remove: b.dataset.unallow }, b);
@@ -501,6 +519,33 @@ async function deviceView(key, params) {
     const dom = tr.querySelector('.domains');
     dom.hidden = !dom.hidden;
   }));
+}
+
+/** The "Study the scriptures first" panel on a device's page: gate YouTube behind daily scripture study. */
+function studyHtml(st, isToday) {
+  if (!st) return '';
+  const head = `<label class="toggle"><input type="checkbox" id="studyOn" ${st.on ? 'checked' : ''}> <strong>Study the scriptures first</strong></label>`;
+  if (!st.on) {
+    return `<div class="panel study-panel">${head}
+      <p class="small">Turn this on and YouTube stays blocked on this device until some scripture study is done each day. The Church's scripture sites always work.</p></div>`;
+  }
+  const pct = Math.min(100, Math.round((st.studied / Math.max(1, st.required)) * 100));
+  const progress = !isToday ? '' : `
+    <div class="limit-row${st.earned ? ' earned' : ''}">
+      <div class="row"><span><strong>Study today</strong></span><span class="spacer"></span>
+        <span class="small">${st.earned ? '<strong>YouTube unlocked ✓</strong> · ' : ''}${st.studied} of ${st.required} min</span></div>
+      <div class="limit-bar"><div style="width:${pct}%"></div></div>
+      ${st.earned ? '' : '<p class="small" style="margin:6px 0 0">YouTube is locked until the bar is full.</p>'}
+    </div>`;
+  return `<div class="panel study-panel on${st.earned ? ' done' : ''}">${head}
+    <p class="small">YouTube stays blocked on this device until ${st.required} minutes of study on the Church's scripture sites
+      (churchofjesuschrist.org and Gospel Library) today. Scripture pages and videos always work. Resets at midnight.</p>
+    ${progress}
+    <form id="studyTarget" class="row" style="margin-top:10px">
+      <label>Study target (minutes) <input type="number" id="studyMinutes" min="1" max="600" step="5" value="${st.required}" style="width:5em"></label>
+      <button type="submit">Save</button>
+    </form>
+  </div>`;
 }
 
 /** Today's daily time limits for this device, with a bar and "+15 min today". */

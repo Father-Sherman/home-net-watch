@@ -1,0 +1,105 @@
+import { usedMinutes, localDate } from './timeLimits';
+import { APPS } from './domains';
+
+/**
+ * A per-device "study the scriptures first" gate: YouTube stays blocked until `minutes`
+ * of real study on the church's scripture sites have been done today. Everything else on
+ * the device is untouched, and the scripture sites themselves are always allowed.
+ */
+export interface StudyGate {
+  on: boolean;
+  /** Minutes of study needed before YouTube unlocks for the rest of the day. */
+  minutes: number;
+}
+
+export const DEFAULT_STUDY_MINUTES = 30;
+
+/**
+ * Church scripture and content hosts whose lookups count as study time. These are the hosts the
+ * Gospel Library app and churchofjesuschrist.org actually request while reading or watching: the
+ * content site, its CDNs, and media/video delivery. Account, sync, analytics and member-tools
+ * hosts (id., annotation., membertools-api., unit-program-service., om., foundry.) are left out on
+ * purpose, so the app checking in in the background never earns study time on its own.
+ */
+export const STUDY_SITES = [
+  'www.churchofjesuschrist.org',
+  'content.churchofjesuschrist.org',
+  'content-distribution.churchofjesuschrist.org',
+  'cdn.churchofjesuschrist.org',
+  'mobile-cdn.churchofjesuschrist.org',
+  'ips-cdn-edge.churchofjesuschrist.org',
+  'multimedia-audience-delivery.churchofjesuschrist.org', // scripture video / audio playback
+  'assets.churchofjesuschrist.org',
+  'gospel-living.churchofjesuschrist.org',
+  'secure-cdn.lds.org',
+  'ldscdn.org', // media CDN (media2.ldscdn.org, edge.ldscdn.org, …)
+];
+
+/** The registrable domains STUDY_SITES live under, to narrow a database query before matching. */
+export const STUDY_SITE_ROOTS = ['churchofjesuschrist.org', 'lds.org', 'ldscdn.org'];
+
+/** YouTube hosts the gate holds back until the study time is earned (the app's whole domain set). */
+export const GATED_SUFFIXES = APPS.find((a) => a.name === 'YouTube')!.suffixes;
+
+const matches = (domain: string, suffix: string) => domain === suffix || domain.endsWith('.' + suffix);
+
+export const isStudySite = (domain: string): boolean => STUDY_SITES.some((s) => matches(domain, s));
+export const isGatedByStudy = (domain: string): boolean => GATED_SUFFIXES.some((s) => matches(domain, s));
+
+export interface StudyGateSource {
+  /** Per-device study gates (from the blocking settings). */
+  studyGates(): Record<string, StudyGate>;
+  /** Times of today's foreground study-site lookups, per device, from `from` (ms). */
+  studyHits(from: number): Map<string, number[]>;
+}
+
+export interface StudyStatus { device: string; required: number; studied: number; earned: boolean }
+
+/** How much each gated device has studied today, and whether its YouTube is unlocked yet. */
+export function studyStatus(src: StudyGateSource, now = new Date()): StudyStatus[] {
+  const gates = Object.entries(src.studyGates()).filter(([, g]) => g.on);
+  if (!gates.length) return [];
+  const from = new Date(now).setHours(0, 0, 0, 0);
+  const hits = src.studyHits(from);
+  return gates.map(([device, g]) => {
+    const required = g.minutes > 0 ? g.minutes : DEFAULT_STUDY_MINUTES;
+    const studied = usedMinutes(hits.get(device) ?? []);
+    return { device, required, studied, earned: studied >= required };
+  });
+}
+
+/**
+ * Kept in memory by the DNS server: which devices still have YouTube gated behind study.
+ * Refreshed every minute and whenever settings change, like the time-limit watch. `blocks()`
+ * is called for every lookup, so it only does in-memory checks.
+ */
+export class StudyWatch {
+  private gateOn = new Set<string>();
+  private earned = new Set<string>();
+  private date = '';
+
+  constructor(private readonly src: StudyGateSource) {}
+
+  refresh(now = new Date()): void {
+    try {
+      const st = studyStatus(this.src, now);
+      this.gateOn = new Set(st.map((s) => s.device));
+      this.earned = new Set(st.filter((s) => s.earned).map((s) => s.device));
+      this.date = localDate(now);
+    } catch (e) {
+      console.error('[study]', (e as Error).message); // keep the last known state rather than stopping DNS
+    }
+  }
+
+  /** Is this device's YouTube still gated, so its answers shouldn't be cached long? */
+  watches(domain: string, device: string): boolean {
+    return this.gateOn.has(device) && isGatedByStudy(domain);
+  }
+
+  /** Should this YouTube lookup be blocked right now because today's study time isn't earned yet? */
+  blocks(domain: string, device: string, now = new Date()): boolean {
+    if (!this.gateOn.has(device) || !isGatedByStudy(domain)) return false;
+    if (localDate(now) !== this.date) return true; // a new day starts locked: study again before YouTube
+    return !this.earned.has(device);
+  }
+}

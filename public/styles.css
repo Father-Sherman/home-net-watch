@@ -225,5 +225,12 @@ main.login .error { color: var(--bad); margin: 0; }
 .limit-row.done .limit-bar > div { background: var(--bad); }
 .limit-row.done .small { color: var(--bad); }
 
+/* Study-the-scriptures-first gate: a full bar here is success (YouTube earned), so it goes green, not red. */
+.study-panel { margin-bottom: 16px; }
+.study-panel.on { border-color: var(--accent); }
+.study-panel.done { border-color: var(--good); }
+.study-panel .limit-row.earned .limit-bar > div { background: var(--good); }
+.study-panel .limit-row.earned .small { color: var(--good); }
+
 /* Anything marked hidden stays hidden, even with a layout class like .row */
 [hidden] { display: none !important; }

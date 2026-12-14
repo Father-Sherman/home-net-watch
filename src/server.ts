@@ -8,7 +8,8 @@ import type { Store } from './store';
 import { approvalName, approvedAllows, cleanSite, STARTER_SITES, type BlockRule } from './blocking';
 import { APPS } from './domains';
 import { Auth } from './auth';
-import { limitKey, limitStatus, localDate, type TimeLimit } from './timeLimits';
+import { limitKey, limitStatus, localDate, usedMinutes, type TimeLimit } from './timeLimits';
+import { DEFAULT_STUDY_MINUTES, type StudyGate } from './studyGate';
 import { cleanIp, isLocalAddress } from './dnsProxy';
 import { sanitizeDeviceSetting, sanitizeSettings, statsAreFresh, type ShaperSettings, type ShaperStats } from './shaper';
 
@@ -286,6 +287,22 @@ export function createHandler(
           onBlockingChanged();
           return send(res, 200, { approved: next });
         }
+        // "Study the scriptures first": switch the YouTube-until-study gate on/off for a device, or set its target minutes.
+        const studyMatch = p.match(/^\/api\/devices\/([^/]+)\/study$/);
+        if (studyMatch && req.method === 'PUT') {
+          const key = decodeURIComponent(studyMatch[1]);
+          if (!store.device(key)) return send(res, 404, { error: 'not found' });
+          const b = await readJson(req);
+          const settings = store.blockSettings();
+          const cur = settings.studyGate?.[key] ?? { on: false, minutes: DEFAULT_STUDY_MINUTES };
+          const next: StudyGate = {
+            on: typeof b.on === 'boolean' ? b.on : cur.on,
+            minutes: Number.isFinite(b.minutes) ? Math.max(1, Math.min(600, Math.round(b.minutes))) : cur.minutes,
+          };
+          store.setBlockSettings({ ...settings, studyGate: { ...settings.studyGate, [key]: next } });
+          onBlockingChanged();
+          return send(res, 200, { study: deviceStudy(store, key) });
+        }
         const devMatch = p.match(/^\/api\/devices\/([^/]+)(\/activity)?$/);
         if (devMatch) {
           const key = decodeURIComponent(devMatch[1]);
@@ -304,7 +321,7 @@ export function createHandler(
             const bg = url.searchParams.get('background') === '1';
             const monthStart = startOfToday() - 29 * DAY - 2 * 3600_000; // a little slack for clock changes
             return send(res, 200, { device, from, ...store.activity(key, from, from + DAY, bg), days: store.dailyActivity(key, monthStart),
-              blockedNew: store.unackedBlocked(key, startOfToday()), ...approvedInfo(store, key), limits: deviceLimits(store, key) });
+              blockedNew: store.unackedBlocked(key, startOfToday()), ...approvedInfo(store, key), limits: deviceLimits(store, key), study: deviceStudy(store, key) });
           }
         }
         // ----- bandwidth shaping -----
@@ -347,6 +364,7 @@ export function createHandler(
             preventBypass: typeof b.preventBypass === 'boolean' ? b.preventBypass : cur.preventBypass,
             strictSearch: typeof b.strictSearch === 'boolean' ? b.strictSearch : cur.strictSearch,
             approved: cur.approved, // changed per device, through /api/devices/:key/approved
+            studyGate: cur.studyGate, // changed per device, through /api/devices/:key/study
             lists: Array.isArray(b.lists)
               ? b.lists.filter((id: unknown) => typeof id === 'string' && (lists?.status() ?? []).some((l) => l.id === id))
               : cur.lists,
@@ -543,6 +561,15 @@ function approvedInfo(store: Store, key: string) {
   }
   const tried = [...bySite.values()].sort((x, y) => y.tries - x.tries).slice(0, 25);
   return { approved: a, notApproved: tried };
+}
+
+/** The study gate for one device, with today's study minutes so far (shown on the device's page). */
+function deviceStudy(store: Store, key: string) {
+  const g = store.blockSettings().studyGate?.[key] ?? { on: false, minutes: DEFAULT_STUDY_MINUTES };
+  const required = g.minutes > 0 ? g.minutes : DEFAULT_STUDY_MINUTES;
+  const from = new Date().setHours(0, 0, 0, 0);
+  const studied = usedMinutes(store.studyHits(from).get(key) ?? []);
+  return { on: g.on, minutes: required, studied, required, earned: studied >= required };
 }
 
 /** Today's time limits that apply to one device, with minutes used so far (shown on the device's page). */

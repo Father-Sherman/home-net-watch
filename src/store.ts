@@ -7,6 +7,7 @@ import { buildSessions } from './timeline';
 import { DEFAULT_SETTINGS, type BlockRule, type BlockSettings } from './blocking';
 import type { TimeLimit } from './timeLimits';
 import { sanitizeSettings, type ShaperSettings } from './shaper';
+import { isStudySite, STUDY_SITE_ROOTS } from './studyGate';
 
 export interface LookupRow {
   ts: number;
@@ -351,6 +352,26 @@ export class Store {
 
   exemptDevices(): string[] {
     return this.blockSettings().exempt;
+  }
+
+  /**
+   * Times of today's real study-site lookups, per device (see studyGate.ts). Narrowed by the
+   * indexed `site` column to the church's registrable domains, then matched to the content hosts
+   * that count as study. Background chatter and blocked tries are left out so only real study earns time.
+   */
+  studyHits(from: number): Map<string, number[]> {
+    const placeholders = STUDY_SITE_ROOTS.map(() => '?').join(', ');
+    const rows = this.db.prepare(
+      `SELECT device, domain, ts FROM lookups WHERE site IN (${placeholders}) AND ts >= ? AND background = 0 AND blocked = 0`,
+    ).all(...STUDY_SITE_ROOTS, from) as Row[];
+    const out = new Map<string, number[]>();
+    for (const r of rows) {
+      if (!isStudySite(r.domain as string)) continue;
+      const a = out.get(r.device as string) ?? [];
+      a.push(Number(r.ts));
+      out.set(r.device as string, a);
+    }
+    return out;
   }
 
   private bonusRecord(date: string): { date: string; extra: Record<string, number>; at: Record<string, number[]> } {

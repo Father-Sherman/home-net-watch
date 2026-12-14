@@ -1,5 +1,6 @@
 import { getDomain } from 'tldts';
 import { APPS } from './domains';
+import type { StudyGate } from './studyGate';
 
 /** One blocking rule. `device` null = everyone. `startMin`/`endMin` null = always. */
 export interface BlockRule {
@@ -29,11 +30,13 @@ export interface BlockSettings {
   strictSearch: boolean;
   /** "Approved sites only" per device: when `on`, only `sites` (plus PHONE_BASICS) work on that device. */
   approved: Record<string, ApprovedSites>;
+  /** "Study the scriptures first" per device: when `on`, YouTube is blocked until the daily study time is met. */
+  studyGate: Record<string, StudyGate>;
 }
 
 export interface ApprovedSites { on: boolean; sites: string[] }
 
-export const DEFAULT_SETTINGS: BlockSettings = { safeSearch: false, youtube: 'off', exempt: [], preventBypass: false, lists: [], strictSearch: false, approved: {} };
+export const DEFAULT_SETTINGS: BlockSettings = { safeSearch: false, youtube: 'off', exempt: [], preventBypass: false, lists: [], strictSearch: false, approved: {}, studyGate: {} };
 
 /**
  * What a phone, tablet or computer needs to stay connected, signed in, on time and up to date.
@@ -211,6 +214,8 @@ export function decide(
   listMatch: (domain: string) => string | null = () => null,
   /** A daily time limit this device has used up for this domain, if any (see timeLimits.ts). */
   limitHit: (domain: string, device: string) => { id: number } | null = () => null,
+  /** Whether a study gate is holding YouTube back on this device until study is done (see studyGate.ts). */
+  studyBlocks: (domain: string, device: string) => boolean = () => false,
 ): Decision {
   if (settings.preventBypass && BYPASS_CANARIES.some((c) => matches(domain, c))) {
     return { action: 'block', reason: 'bypass-canary', list: 'bypass', nxdomain: true };
@@ -219,6 +224,8 @@ export function decide(
   if (rule) return { action: 'block', reason: 'rule', ruleId: rule.id };
   const limit = limitHit(domain, device);
   if (limit) return { action: 'block', reason: 'time-limit', ruleId: limit.id, list: 'time-limit' };
+  // "Study the scriptures first": hold YouTube back until today's study time is earned.
+  if (studyBlocks(domain, device)) return { action: 'block', reason: 'study-gate', list: 'study-gate' };
   const exempt = settings.exempt.includes(device);
   if (!exempt) {
     if (settings.strictSearch) {
