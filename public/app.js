@@ -198,6 +198,16 @@ async function refreshStatus() {
 
 async function devicesView() {
   const [{ devices }, status] = await Promise.all([api('/api/devices'), refreshStatus()]);
+  // Which devices can be suspended (internet cut), and which currently are.
+  let shaperAvail = false; const suspendedSet = new Set();
+  try {
+    const sh = await api('/api/shaper');
+    if (sh.available) { shaperAvail = true; for (const [k, v] of Object.entries(sh.settings.devices)) if (v.suspended) suspendedSet.add(k); }
+  } catch { /* shaper not available here */ }
+  for (const d of devices) {
+    d.suspended = suspendedSet.has(d.key);
+    d.suspendable = shaperAvail && d.key !== 'this-pc' && !String(d.key).startsWith('ip:') && !!d.mac;
+  }
   const netOf = (d) => d.network || NO_NETWORK;
   const networks = [...new Set(devices.filter((d) => showHidden || !d.hidden).map(netOf))]
     .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
@@ -270,6 +280,12 @@ async function devicesView() {
     await api(`/api/devices/${encodeURIComponent(d.key)}`, { method: 'PATCH', body: JSON.stringify({ hidden: !d.hidden }) });
     devicesView();
   }));
+  view.querySelectorAll('[data-suspend]').forEach((b) => b.addEventListener('click', async () => {
+    const on = b.dataset.on === '1';
+    b.disabled = true; b.textContent = on ? 'Resuming…' : 'Suspending…';
+    await api(`/api/devices/${encodeURIComponent(b.dataset.suspend)}/shaper`, { method: 'PUT', body: JSON.stringify({ suspended: !on }) });
+    devicesView();
+  }));
   // Keep "Active now" current while this page is open (paused while a dialog is up).
   clearInterval(liveTimer);
   liveTimer = setInterval(() => {
@@ -291,11 +307,12 @@ function deviceCard(d) {
   const name = deviceName(d);
   const shown = name ?? d.routerName;
   return `
-    <div class="card${d.blockedNew ? ' flagged' : d.isNew ? ' newdev' : isActive(d) ? ' active' : ''}">
+    <div class="card${d.suspended ? ' suspended' : d.blockedNew ? ' flagged' : d.isNew ? ' newdev' : isActive(d) ? ' active' : ''}">
       <div class="row">
         <a class="name ${name ? '' : 'unnamed'}" href="#/device/${encodeURIComponent(d.key)}">${esc(shown ?? 'Unnamed device')}</a>
         ${!name && d.routerName ? '<span class="small">(router name)</span>' : ''}
-        ${isActive(d) ? '<span class="live-tag"><span class="live-dot"></span>Active now</span>' : ''}
+        ${d.suspended ? '<span class="suspend-tag" title="Internet is cut off for this device">⏸ Internet paused</span>' : ''}
+        ${isActive(d) && !d.suspended ? '<span class="live-tag"><span class="live-dot"></span>Active now</span>' : ''}
         ${d.blockedNew ? `<span class="flag-tag" title="Tried to open a blocked site today">⚠ Tried a blocked site</span>` : ''}
         ${d.isNew ? `<span class="new-tag" title="Joined recently and not named yet">New device</span>
           <button class="ack-btn" data-known="${esc(d.key)}" title="Stop flagging this device without naming it (e.g. a guest's phone)">Got it</button>` : ''}
@@ -311,6 +328,7 @@ function deviceCard(d) {
       <div class="actions">
         <a class="btn" href="#/device/${encodeURIComponent(d.key)}">See activity</a>
         <button data-rename="${esc(d.key)}">${name ? 'Rename' : 'Name it'}</button>
+        ${d.suspendable ? `<button class="${d.suspended ? 'primary' : 'danger'}" data-suspend="${esc(d.key)}" data-on="${d.suspended ? 1 : 0}" title="${d.suspended ? 'Turn this device\'s internet back on' : 'Cut this device off the internet until you resume it'}">${d.suspended ? 'Resume internet' : 'Suspend internet'}</button>` : ''}
         <button class="link" data-hide="${esc(d.key)}" title="Hide devices you don't care about, like smart plugs">${d.hidden ? 'Unhide' : 'Hide'}</button>
       </div>
     </div>`;

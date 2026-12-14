@@ -10,7 +10,7 @@ import { APPS } from './domains';
 import { Auth } from './auth';
 import { limitKey, limitStatus, localDate, type TimeLimit } from './timeLimits';
 import { cleanIp, isLocalAddress } from './dnsProxy';
-import { sanitizeDeviceSetting, sanitizeSettings, statsAreFresh, type ShaperSettings, type ShaperStats } from './shaper';
+import { isDefaultSetting, sanitizeDeviceSetting, sanitizeSettings, statsAreFresh, type ShaperSettings, type ShaperStats } from './shaper';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const TYPES: Record<string, string> = {
@@ -243,8 +243,21 @@ export function createHandler(
           const b = await readJson(req);
           const cur = shaper.get();
           const devices = { ...cur.devices };
-          if (b.enrolled === false) delete devices[key];
-          else devices[key] = sanitizeDeviceSetting({ downKbit: b.downKbit, upKbit: b.upKbit, priority: b.priority });
+          if (b.enrolled === false) {
+            delete devices[key];
+          } else {
+            // Merge onto the existing setting so changing one field (e.g. suspend)
+            // doesn't clear the others.
+            const prev = cur.devices[key] ?? {};
+            const merged = sanitizeDeviceSetting({
+              downKbit: 'downKbit' in b ? b.downKbit : prev.downKbit,
+              upKbit: 'upKbit' in b ? b.upKbit : prev.upKbit,
+              priority: 'priority' in b ? b.priority : prev.priority,
+              suspended: 'suspended' in b ? b.suspended : prev.suspended,
+            });
+            if (isDefaultSetting(merged)) delete devices[key]; // nothing left to store
+            else devices[key] = merged;
+          }
           const next = sanitizeSettings({ ...cur, devices });
           shaper.save(next);
           return send(res, 200, { settings: next });

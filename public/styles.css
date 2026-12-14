@@ -170,6 +170,8 @@ main.login .error { color: var(--bad); margin: 0; }
 @media (prefers-reduced-motion: reduce) { .live-dot { animation: none; } }
 .net-head.active-head { color: var(--good); }
 /* A device that tried a blocked site today */
+.card.suspended { border-color: var(--warn); background: var(--warn-soft); box-shadow: inset 3px 0 0 var(--warn); }
+.suspend-tag { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: #fff; background: var(--warn); padding: 2px 8px; border-radius: 99px; white-space: nowrap; }
 .card.flagged { border-color: var(--bad); background: var(--bad-soft); box-shadow: inset 3px 0 0 var(--bad); }
 .card.flagged .meta { color: var(--text); }
 .flag-tag { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: #fff; background: var(--bad); padding: 2px 8px; border-radius: 99px; white-space: nowrap; }

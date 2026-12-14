@@ -114,16 +114,17 @@ def write_atomic(path: str, data: str) -> None:
 # --------------------------------------------------------------------------
 
 class Device:
-    __slots__ = ("key", "ip", "mac", "down_kbit", "up_kbit", "priority", "classid")
+    __slots__ = ("key", "ip", "mac", "down_kbit", "up_kbit", "priority", "suspended", "classid")
 
-    def __init__(self, key, ip, mac, down_kbit, up_kbit, priority):
+    def __init__(self, key, ip, mac, down_kbit, up_kbit, priority, suspended=False):
         self.key = key
         self.ip = ip
         self.mac = mac.lower()
         self.down_kbit = down_kbit    # None = measure only, no cap
         self.up_kbit = up_kbit
         self.priority = priority      # 0 = highest priority, larger = lower
-        self.classid = 0              # assigned when shaping is built
+        self.suspended = suspended    # True = internet cut off for this device
+        self.classid = 0              # assigned when shaping is built (not for suspended)
 
 
 class Config:
@@ -149,6 +150,7 @@ class Config:
                 down_kbit=_pos_int(d.get("downKbit")),
                 up_kbit=_pos_int(d.get("upKbit")),
                 priority=int(d.get("priority", 3)),
+                suspended=bool(d.get("suspended")),
             ))
 
     def router_ok(self) -> bool:
@@ -413,6 +415,48 @@ def parse_class_bytes(text: str) -> dict[int, int]:
 
 
 # --------------------------------------------------------------------------
+# suspend (cut a device's internet) via nftables
+# --------------------------------------------------------------------------
+#
+# A suspended device is ARP-redirected through the Pi (like a shaped one), but
+# instead of being forwarded its traffic is DROPPED in the forward hook. The
+# device stays on Wi-Fi and can still reach the Pi itself (so DNS still answers),
+# but nothing beyond the Pi loads. Our rules live in their own table so they never
+# disturb anything else, and the table is deleted on teardown.
+
+NFT_TABLE = "hnw_shaper"
+
+
+class Firewall:
+    def __init__(self, dry: bool = False):
+        self.dry = dry
+        self.active_ips: list[str] = []
+
+    def _nft(self, args: list[str], check=True):
+        run(["nft"] + args, check=check, dry=self.dry)
+
+    def apply(self, suspended_ips: list[str]):
+        # Rebuild from scratch each time so the rules always match the config.
+        self.teardown()
+        if not suspended_ips:
+            return
+        self._nft(["add", "table", "ip", NFT_TABLE])
+        self._nft(["add", "chain", "ip", NFT_TABLE, "forward",
+                   "{ type filter hook forward priority -10 ; policy accept ; }"])
+        for ip in suspended_ips:
+            # drop this device's traffic in both directions (to and from the internet);
+            # "counter" lets the dashboard/logs show how much was blocked.
+            self._nft(["add", "rule", "ip", NFT_TABLE, "forward", "ip", "saddr", ip, "counter", "drop"])
+            self._nft(["add", "rule", "ip", NFT_TABLE, "forward", "ip", "daddr", ip, "counter", "drop"])
+        self.active_ips = list(suspended_ips)
+
+    def teardown(self):
+        # Delete our whole table; harmless if it doesn't exist.
+        self._nft(["delete", "table", "ip", NFT_TABLE], check=False)
+        self.active_ips = []
+
+
+# --------------------------------------------------------------------------
 # main loop
 # --------------------------------------------------------------------------
 
@@ -425,6 +469,7 @@ class Runner:
         self.arp: Arp | None = None
         self.sysctls: Sysctls | None = None
         self.shaper: Shaper | None = None
+        self.firewall: Firewall | None = None
         self.iface = IFACE_DEFAULT
         self.prev_bytes: dict[int, int] = {}
         self.prev_ts = 0.0
@@ -435,11 +480,13 @@ class Runner:
         if self.arp and self.cfg.router_ok():
             for dev in self.cfg.devices:
                 self.arp.restore(dev, self.cfg.router_ip, self.cfg.router_mac)
+        if self.firewall:
+            self.firewall.teardown()
         if self.shaper:
             self.shaper.teardown()
         if self.sysctls:
             self.sysctls.restore()
-        self.arp = self.shaper = self.sysctls = None
+        self.arp = self.shaper = self.sysctls = self.firewall = None
         self.prev_bytes = {}
 
     def apply(self, cfg: Config):
@@ -459,12 +506,17 @@ class Runner:
             self._write_dormant_stats()
             return
 
+        suspended = [d for d in cfg.devices if d.suspended]
+        shaped = [d for d in cfg.devices if not d.suspended]
+
         self.sysctls = Sysctls(self.iface, self.dry)
         self.sysctls.enable()
         self.shaper = Shaper(self.iface, cfg.uplink_kbit, self.dry)
-        self.shaper.build(cfg.devices)
-        self.arp = Arp(self.iface, self.dry)
-        log(f"shaping {len(cfg.devices)} device(s) on {self.iface}; line {cfg.uplink_kbit} kbit")
+        self.shaper.build(shaped)          # suspended devices are dropped, not shaped
+        self.firewall = Firewall(self.dry)
+        self.firewall.apply([d.ip for d in suspended])
+        self.arp = Arp(self.iface, self.dry)   # redirect ALL (shaped + suspended) through the Pi
+        log(f"active: {len(shaped)} shaped, {len(suspended)} suspended on {self.iface}; line {cfg.uplink_kbit} kbit")
 
     def _write_dormant_stats(self):
         if self.dry:
@@ -489,6 +541,11 @@ class Runner:
         dt = now - self.prev_ts if self.prev_ts else 0
         devices = {}
         for dev in self.cfg.devices:
+            if dev.suspended:
+                devices[dev.key] = {"ip": dev.ip, "downBps": 0, "upBps": 0,
+                                    "downCapKbit": dev.down_kbit, "upCapKbit": dev.up_kbit,
+                                    "priority": dev.priority, "suspended": True}
+                continue
             dc, uc = dev.classid, dev.classid + 1
             down_b = cur.get(dc, 0)
             up_b = cur.get(uc, 0)
@@ -503,6 +560,7 @@ class Runner:
                 "downCapKbit": dev.down_kbit,
                 "upCapKbit": dev.up_kbit,
                 "priority": dev.priority,
+                "suspended": False,
             }
         self.prev_bytes = cur
         self.prev_ts = now
@@ -566,10 +624,11 @@ def main():
         cfg = load_config(args.config) or Config({})
         r = Runner(args.config, args.stats, dry=False)
         r.cfg = cfg
-        if cfg.active():
-            r.arp = Arp(cfg.iface, False)
-            r.sysctls = Sysctls(cfg.iface, False)
-            r.shaper = Shaper(cfg.iface, cfg.uplink_kbit, False)
+        # Create every piece so leftover shaping/firewall/ARP is cleared unconditionally.
+        r.arp = Arp(cfg.iface, False) if cfg.active() else None
+        r.sysctls = Sysctls(cfg.iface, False)
+        r.shaper = Shaper(cfg.iface, cfg.uplink_kbit, False)
+        r.firewall = Firewall(False)
         r._teardown_active()
         log("teardown complete")
         return
@@ -578,10 +637,15 @@ def main():
         cfg = load_config(args.config) or Config({})
         log(f"config enabled={cfg.enabled} router_ok={cfg.router_ok()} devices={len(cfg.devices)} active={cfg.active()}")
         if cfg.active():
+            suspended = [d for d in cfg.devices if d.suspended]
+            shaped = [d for d in cfg.devices if not d.suspended]
             print("  would set kernel forwarding on, ICMP redirects off:")
             Sysctls(cfg.iface, True).enable()
             print("  would build shaping:")
-            Shaper(cfg.iface, cfg.uplink_kbit, True).build(cfg.devices)
+            Shaper(cfg.iface, cfg.uplink_kbit, True).build(shaped)
+            if suspended:
+                print("  would cut internet (drop forwarded traffic) for:")
+                Firewall(True).apply([d.ip for d in suspended])
             print("  would ARP-redirect each device's traffic through the Pi (and restore on stop).")
         else:
             print("  dormant: nothing would be changed on the network.")

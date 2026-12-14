@@ -15,9 +15,9 @@ import {
 describe('sanitizeDeviceSetting', () => {
   it('clamps caps into range and keeps null for no cap', () => {
     expect(sanitizeDeviceSetting({ downKbit: 5000, upKbit: null, priority: 2 }))
-      .toEqual({ downKbit: 5000, upKbit: null, priority: 2 });
+      .toEqual({ downKbit: 5000, upKbit: null, priority: 2, suspended: false });
     expect(sanitizeDeviceSetting({ downKbit: 1, upKbit: 99_999_999, priority: 3 }))
-      .toEqual({ downKbit: MIN_CAP_KBIT, upKbit: MAX_CAP_KBIT, priority: 3 });
+      .toEqual({ downKbit: MIN_CAP_KBIT, upKbit: MAX_CAP_KBIT, priority: 3, suspended: false });
   });
 
   it('treats 0, negative, empty and junk as no cap', () => {
@@ -39,7 +39,7 @@ describe('sanitizeSettings', () => {
     expect(s.enabled).toBe(true);
     expect(s.uplinkKbit).toBe(0); // negative -> unknown
     expect(Object.keys(s.devices)).toEqual(['aa']);
-    expect(s.devices.aa).toEqual({ downKbit: 2000, upKbit: null, priority: DEFAULT_PRIORITY });
+    expect(s.devices.aa).toEqual({ downKbit: 2000, upKbit: null, priority: DEFAULT_PRIORITY, suspended: false });
   });
 
   it('returns a dormant default for null', () => {
@@ -50,7 +50,7 @@ describe('sanitizeSettings', () => {
 const MAC = 'e6:af:8a:42:e3:f1';
 
 function settings(over: Partial<ShaperSettings> = {}): ShaperSettings {
-  return sanitizeSettings({ enabled: true, uplinkKbit: 20000, devices: { [MAC]: { downKbit: 5000, upKbit: null, priority: 3 } }, ...over });
+  return sanitizeSettings({ enabled: true, uplinkKbit: 20000, devices: { [MAC]: { downKbit: 5000, upKbit: null, priority: 3, suspended: false } }, ...over });
 }
 
 describe('buildShaperConfig', () => {
@@ -60,7 +60,7 @@ describe('buildShaperConfig', () => {
     const c = buildShaperConfig(settings(), { iface: 'eth0', resolve });
     expect(c.enabled).toBe(true);
     expect(c.iface).toBe('eth0');
-    expect(c.devices).toEqual([{ key: MAC, ip: '192.168.0.110', mac: MAC, downKbit: 5000, upKbit: null, priority: 3 }]);
+    expect(c.devices).toEqual([{ key: MAC, ip: '192.168.0.110', mac: MAC, downKbit: 5000, upKbit: null, priority: 3, suspended: false }]);
   });
 
   it('is disabled when the master switch is off', () => {
@@ -84,6 +84,26 @@ describe('buildShaperConfig', () => {
 
   it('honours the skip list (e.g. the admin PC)', () => {
     const c = buildShaperConfig(settings(), { iface: 'eth0', resolve, skip: [MAC] });
+    expect(c.devices).toEqual([]);
+  });
+
+  it('redirects a suspended device even when bandwidth control is off', () => {
+    const s = sanitizeSettings({ enabled: false, uplinkKbit: 0, devices: { [MAC]: { suspended: true } as never } });
+    const c = buildShaperConfig(s, { iface: 'eth0', resolve });
+    expect(c.enabled).toBe(true);
+    expect(c.devices).toEqual([{ key: MAC, ip: '192.168.0.110', mac: MAC, downKbit: null, upKbit: null, priority: 3, suspended: true }]);
+  });
+
+  it('does not redirect a capped device while bandwidth control is off', () => {
+    const s = sanitizeSettings({ enabled: false, uplinkKbit: 20000, devices: { [MAC]: { downKbit: 5000 } as never } });
+    const c = buildShaperConfig(s, { iface: 'eth0', resolve });
+    expect(c.enabled).toBe(false);
+    expect(c.devices).toEqual([]);
+  });
+
+  it('still skips a suspended device with no current address', () => {
+    const s = sanitizeSettings({ enabled: false, devices: { [MAC]: { suspended: true } as never } });
+    const c = buildShaperConfig(s, { iface: 'eth0', resolve: () => null });
     expect(c.devices).toEqual([]);
   });
 

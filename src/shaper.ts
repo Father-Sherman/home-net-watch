@@ -21,6 +21,8 @@ export interface ShaperDeviceSetting {
   upKbit: number | null;
   /** 1 (highest priority on a busy line) to 5 (lowest). Default 3. */
   priority: number;
+  /** Internet cut off for this device until resumed (works even if caps are off). */
+  suspended: boolean;
 }
 
 export interface ShaperSettings {
@@ -62,7 +64,13 @@ export function sanitizeDeviceSetting(raw: Partial<ShaperDeviceSetting>): Shaper
     downKbit: clampCap(raw.downKbit),
     upKbit: clampCap(raw.upKbit),
     priority: clampPriority(raw.priority),
+    suspended: !!raw.suspended,
   };
+}
+
+/** A device entry with no cap, default priority and not suspended does nothing. */
+export function isDefaultSetting(s: ShaperDeviceSetting): boolean {
+  return s.downKbit === null && s.upKbit === null && s.priority === DEFAULT_PRIORITY && !s.suspended;
 }
 
 /** Validate the whole settings object (e.g. when read from storage or an API). */
@@ -89,6 +97,7 @@ export interface ShaperConfigDevice {
   downKbit: number | null;
   upKbit: number | null;
   priority: number;
+  suspended: boolean;
 }
 
 export interface ShaperConfig {
@@ -113,17 +122,20 @@ export function buildShaperConfig(
 ): ShaperConfig {
   const skip = new Set(opts.skip ?? []);
   const devices: ShaperConfigDevice[] = [];
-  if (settings.enabled) {
-    for (const [key, s] of Object.entries(settings.devices)) {
-      if (skip.has(key)) continue;
-      const addr = opts.resolve(key);
-      if (!addr || !addr.ip || !addr.mac) continue;
-      if (!isValidIp(addr.ip) || !isValidMac(addr.mac)) continue;
-      devices.push({ key, ip: addr.ip, mac: addr.mac.toLowerCase(), downKbit: s.downKbit, upKbit: s.upKbit, priority: s.priority });
-    }
+  for (const [key, s] of Object.entries(settings.devices)) {
+    // A suspended device is redirected (and cut off) even when bandwidth control
+    // is off; caps and priority only take effect when it is on.
+    const hasCap = s.downKbit !== null || s.upKbit !== null;
+    const active = s.suspended || (settings.enabled && hasCap);
+    if (!active) continue;
+    if (skip.has(key)) continue;
+    const addr = opts.resolve(key);
+    if (!addr || !addr.ip || !addr.mac) continue;
+    if (!isValidIp(addr.ip) || !isValidMac(addr.mac)) continue;
+    devices.push({ key, ip: addr.ip, mac: addr.mac.toLowerCase(), downKbit: s.downKbit, upKbit: s.upKbit, priority: s.priority, suspended: s.suspended });
   }
   return {
-    enabled: settings.enabled && devices.length > 0,
+    enabled: devices.length > 0,
     iface: opts.iface,
     uplinkKbit: settings.uplinkKbit || 0,
     devices,
@@ -143,6 +155,7 @@ export interface ShaperStatsDevice {
   downCapKbit: number | null;
   upCapKbit: number | null;
   priority: number;
+  suspended?: boolean;
 }
 
 export interface ShaperStats {
