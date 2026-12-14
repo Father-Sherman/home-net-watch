@@ -135,9 +135,9 @@ describe('buildShaperConfig', () => {
 
 describe('parseStats / freshness', () => {
   it('parses a stats payload', () => {
-    const s = parseStats(JSON.stringify({ ts: 123, active: true, iface: 'eth0', devices: { [MAC]: { ip: '192.168.0.110', downBps: 800, upBps: 100 } } }));
+    const s = parseStats(JSON.stringify({ ts: 123, active: true, iface: 'eth0', devices: { [MAC]: { ip: '192.168.0.110', downBitsPerSec: 800, upBitsPerSec: 100 } } }));
     expect(s?.active).toBe(true);
-    expect(s?.devices[MAC].downBps).toBe(800);
+    expect(s?.devices[MAC].downBitsPerSec).toBe(800);
   });
 
   it('returns null on junk', () => {

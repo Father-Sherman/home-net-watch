@@ -607,7 +607,7 @@ class Runner:
         devices = {}
         for dev in self.cfg.devices:
             if dev.suspended:
-                devices[dev.key] = {"ip": dev.ip, "downBps": 0, "upBps": 0,
+                devices[dev.key] = {"ip": dev.ip, "downBitsPerSec": 0, "upBitsPerSec": 0,
                                     "downCapKbit": dev.down_kbit, "upCapKbit": dev.up_kbit,
                                     "priority": dev.priority, "suspended": True}
                 continue
@@ -620,8 +620,8 @@ class Runner:
                 up_bps = max(0, (up_b - self.prev_bytes.get(uc, up_b))) * 8 / dt
             devices[dev.key] = {
                 "ip": dev.ip,
-                "downBps": round(down_bps),
-                "upBps": round(up_bps),
+                "downBitsPerSec": round(down_bps),
+                "upBitsPerSec": round(up_bps),
                 "downCapKbit": dev.down_kbit,
                 "upCapKbit": dev.up_kbit,
                 "priority": dev.priority,

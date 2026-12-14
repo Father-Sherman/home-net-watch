@@ -1144,7 +1144,7 @@ async function bandwidthView() {
       const key = el.dataset.key;
       const st = data.live && data.stats ? data.stats.devices[key] : null;
       const c = settings.devices[key] || {};
-      const down = st ? st.downBps : 0, up = st ? st.upBps : 0;
+      const down = st ? st.downBitsPerSec : 0, up = st ? st.upBitsPerSec : 0;
       el.querySelector('.bw-down').textContent = data.live ? fmtRate(down) : '—';
       el.querySelector('.bw-up').textContent = data.live ? fmtRate(up) : '—';
       const bars = el.querySelectorAll('.ubar span');

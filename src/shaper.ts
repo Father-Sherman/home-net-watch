@@ -159,8 +159,8 @@ export function configsEqual(a: ShaperConfig, b: ShaperConfig): boolean {
 
 export interface ShaperStatsDevice {
   ip: string;
-  downBps: number;
-  upBps: number;
+  downBitsPerSec: number;
+  upBitsPerSec: number;
   downCapKbit: number | null;
   upCapKbit: number | null;
   priority: number;
