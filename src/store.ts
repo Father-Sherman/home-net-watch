@@ -6,6 +6,7 @@ import { categoryOfApp, siteOf } from './domains';
 import { buildSessions } from './timeline';
 import { DEFAULT_SETTINGS, type BlockRule, type BlockSettings } from './blocking';
 import type { TimeLimit } from './timeLimits';
+import { sanitizeSettings, type ShaperSettings } from './shaper';
 
 export interface LookupRow {
   ts: number;
@@ -299,6 +300,16 @@ export class Store {
   setBlockSettings(s: BlockSettings): void {
     this.db.prepare(`INSERT INTO settings (key, value) VALUES ('blocking', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
       .run(JSON.stringify(s));
+  }
+
+  // ---------- bandwidth shaping (see shaper.ts) ----------
+
+  shaperSettings(): ShaperSettings {
+    return sanitizeSettings(this.getSetting<ShaperSettings>('shaper'));
+  }
+
+  setShaperSettings(s: ShaperSettings): void {
+    this.setSetting('shaper', sanitizeSettings(s));
   }
 
   // ---------- daily time limits (see timeLimits.ts) ----------

@@ -14,6 +14,7 @@ import { decide } from './blocking';
 import { BlockList } from './lists';
 import { UptimeWatch, systemEnv } from './uptime';
 import { LimitWatch } from './timeLimits';
+import { ShaperController } from './shaper';
 
 const store = new Store(config.dbPath);
 const devices = new DeviceResolver((ip, mac) => {
@@ -46,11 +47,32 @@ let blockSettings = store.blockSettings();
 // Daily time limits: recounted every minute (and when limits change) from the saved lookups.
 const limitWatch = new LimitWatch(store);
 const LIMIT_TTL = 30;
+
+// Bandwidth shaping: the controller keeps the privileged helper's config file in
+// step with the saved settings and current device addresses. Linux (the Pi) only.
+const shaper = config.shaper.available
+  ? new ShaperController({
+      iface: config.shaper.iface,
+      configFile: config.shaper.configFile,
+      statsFile: config.shaper.statsFile,
+      resolve: (key) => {
+        const d = store.device(key);
+        return d ? { ip: d.ip, mac: d.mac } : null;
+      },
+      // Never redirect the admin PC(s) exempt from blocking.
+      skip: () => blockSettings.exempt,
+    })
+  : null;
+function syncShaper() {
+  shaper?.sync(store.shaperSettings());
+}
+
 function reloadBlocking() {
   blockRules = store.blockRules();
   blockSettings = store.blockSettings();
   store.flush();
   limitWatch.refresh();
+  syncShaper();
 }
 reloadBlocking();
 setInterval(() => { store.flush(); limitWatch.refresh(); }, 60_000);
@@ -107,7 +129,15 @@ const listHooks = {
   status: () => lists.map((l) => l.status()),
   refresh: () => refreshLists(true),
 };
-const web = createWebServer(store, info, routerSync, reloadBlocking, listHooks);
+const shaperHooks = shaper
+  ? {
+      available: true,
+      get: () => store.shaperSettings(),
+      save: (next: ReturnType<typeof store.shaperSettings>) => { store.setShaperSettings(next); syncShaper(); },
+      stats: () => shaper.stats(),
+    }
+  : undefined;
+const web = createWebServer(store, info, routerSync, reloadBlocking, listHooks, shaperHooks);
 web.on('error', (e) => {
   console.error(`Could not start the dashboard on port ${config.webPort}: ${e.message}`);
   process.exit(1);
@@ -123,7 +153,7 @@ const tlsCert = path.join(config.lan.tlsDir, 'server.crt');
 if (fs.existsSync(tlsKey) && fs.existsSync(tlsCert)) {
   const hosts = lanHosts(config.lan.extraHosts);
   const auth = new Auth(config.lan.passwordFile, config.lan.sessionsFile);
-  const handler = createHandler(store, info, routerSync, reloadBlocking, listHooks, { mode: 'lan', hosts, auth });
+  const handler = createHandler(store, info, routerSync, reloadBlocking, listHooks, { mode: 'lan', hosts, auth }, shaperHooks);
   const lan = createLanServer({ key: fs.readFileSync(tlsKey), cert: fs.readFileSync(tlsCert) }, handler);
   lan.on('error', (e) => console.error(`Home-network dashboard: ${e.message}`));
   lan.listen(config.lan.httpsPort, '0.0.0.0', () => {
@@ -144,6 +174,8 @@ const timers = [
   ...(routerSync ? [setInterval(() => void routerSync.sync(), config.router.syncMinutes * 60_000)] : []),
   setInterval(() => void refreshLists(), 6 * 3600_000), // checks age; downloads only when a week old
   setInterval(() => uptime.tick(), 60_000),
+  // Keep the shaper's config in step with devices' current addresses.
+  ...(shaper ? [setInterval(syncShaper, 60_000)] : []),
 ];
 void refreshLists();
 uptime.tick();

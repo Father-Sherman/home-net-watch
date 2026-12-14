@@ -1,0 +1,49 @@
+# Home Net Watch bandwidth shaper (privileged helper).
+# Installed by scripts/pi/install.sh. Kept separate from the main service so the
+# dashboard itself stays unprivileged and sandboxed.
+#
+# It runs as root because it must send ARP frames, change packet-forwarding
+# settings, and control traffic shaping - but its capabilities are pinned to
+# networking plus reading the app's own files (see CapabilityBoundingSet), so it
+# can do nothing else (no kernel modules, mounts, process tracing, etc.).
+#
+# It is driven by /opt/homenetwatch/data/shaper.json, which the main app writes.
+# With no devices enrolled it is dormant and changes nothing on the network.
+# On stop it restores the network (corrective ARP) and removes all shaping.
+#
+# To stop and fully undo:  sudo systemctl stop homenetwatch-shaper
+# To remove on uninstall:  see scripts/pi/uninstall.sh
+
+[Unit]
+Description=Home Net Watch bandwidth shaper (per-device usage, caps, priority)
+Wants=network-online.target
+After=network-online.target homenetwatch.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/homenetwatch/scripts/pi/shaper.py \
+  --config /opt/homenetwatch/data/shaper.json \
+  --stats /opt/homenetwatch/data/shaper-stats.json
+# On stop, restore the network and tear down shaping before the process exits.
+ExecStop=/usr/bin/python3 /opt/homenetwatch/scripts/pi/shaper.py \
+  --config /opt/homenetwatch/data/shaper.json --teardown
+Restart=always
+RestartSec=5
+# Give the clean-stop restore (corrective ARP) time to run.
+TimeoutStopSec=15
+
+# Runs as root, but allowed only networking powers plus reading its own config /
+# writing its stats file (the app's data dir is private to the app's user).
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_OVERRIDE
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK AF_PACKET
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target

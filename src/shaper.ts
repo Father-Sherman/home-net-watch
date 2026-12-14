@@ -1,0 +1,225 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+/**
+ * Bandwidth shaping: per-device live usage, speed caps, and priority.
+ *
+ * The actual work (redirecting a device's traffic through the Pi at the ARP layer,
+ * measuring it, and capping it) is done by a separate privileged helper,
+ * scripts/pi/shaper.py, running as root in its own service. This module is the
+ * unprivileged half: it turns the dashboard's settings into the small config file
+ * the helper watches, and reads back the live usage the helper writes. The main
+ * app never gets raw-socket or traffic-control powers.
+ *
+ * With nothing enrolled the helper is dormant and the network is untouched.
+ */
+
+export interface ShaperDeviceSetting {
+  /** Download cap in kbit/s, or null for no cap (measure only). */
+  downKbit: number | null;
+  /** Upload cap in kbit/s, or null for no cap. */
+  upKbit: number | null;
+  /** 1 (highest priority on a busy line) to 5 (lowest). Default 3. */
+  priority: number;
+}
+
+export interface ShaperSettings {
+  /** Master switch. Off = helper dormant, nothing redirected or shaped. */
+  enabled: boolean;
+  /** Internet upload capacity in kbit/s, used as the shaper's line rate. 0 = unknown. */
+  uplinkKbit: number;
+  /** Per-device settings, keyed by device key (its MAC). */
+  devices: Record<string, ShaperDeviceSetting>;
+}
+
+export const DEFAULT_SHAPER: ShaperSettings = { enabled: false, uplinkKbit: 0, devices: {} };
+
+export const MIN_CAP_KBIT = 64;          // a sensible floor; below this a link is unusable
+export const MAX_CAP_KBIT = 1_000_000;   // 1 Gbit, the Pi's wired ceiling
+export const MAX_UPLINK_KBIT = 10_000_000;
+export const PRIORITIES = [1, 2, 3, 4, 5];
+export const DEFAULT_PRIORITY = 3;
+
+const isValidIp = (ip: string): boolean =>
+  /^\d{1,3}(\.\d{1,3}){3}$/.test(ip) && ip.split('.').every((p) => Number(p) <= 255);
+const isValidMac = (mac: string): boolean => /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i.test(mac);
+
+function clampCap(v: unknown): number | null {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Math.round(Number(v));
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.min(MAX_CAP_KBIT, Math.max(MIN_CAP_KBIT, n));
+}
+
+function clampPriority(v: unknown): number {
+  const n = Math.round(Number(v));
+  return PRIORITIES.includes(n) ? n : DEFAULT_PRIORITY;
+}
+
+/** Validate and clamp a device setting coming from the dashboard. */
+export function sanitizeDeviceSetting(raw: Partial<ShaperDeviceSetting>): ShaperDeviceSetting {
+  return {
+    downKbit: clampCap(raw.downKbit),
+    upKbit: clampCap(raw.upKbit),
+    priority: clampPriority(raw.priority),
+  };
+}
+
+/** Validate the whole settings object (e.g. when read from storage or an API). */
+export function sanitizeSettings(raw: Partial<ShaperSettings> | null | undefined): ShaperSettings {
+  const devices: Record<string, ShaperDeviceSetting> = {};
+  const src = raw?.devices && typeof raw.devices === 'object' ? raw.devices : {};
+  for (const [key, s] of Object.entries(src)) {
+    if (typeof key === 'string' && s && typeof s === 'object') devices[key] = sanitizeDeviceSetting(s);
+  }
+  const uplink = Math.round(Number(raw?.uplinkKbit));
+  return {
+    enabled: !!raw?.enabled,
+    uplinkKbit: Number.isFinite(uplink) && uplink > 0 ? Math.min(MAX_UPLINK_KBIT, uplink) : 0,
+    devices,
+  };
+}
+
+// ---- the file the helper watches ----
+
+export interface ShaperConfigDevice {
+  key: string;
+  ip: string;
+  mac: string;
+  downKbit: number | null;
+  upKbit: number | null;
+  priority: number;
+}
+
+export interface ShaperConfig {
+  enabled: boolean;
+  iface: string;
+  uplinkKbit: number;
+  devices: ShaperConfigDevice[];
+}
+
+export interface DeviceAddr { ip: string | null; mac: string | null }
+export type ResolveDevice = (key: string) => DeviceAddr | null;
+
+/**
+ * Build the helper's config from the settings. A device is only included if it is
+ * currently reachable with a valid IP and MAC (so we never redirect a stale or
+ * unknown address) and is not on the skip list (e.g. the admin PC). The config is
+ * marked enabled only when at least one device will actually be steered.
+ */
+export function buildShaperConfig(
+  settings: ShaperSettings,
+  opts: { iface: string; resolve: ResolveDevice; skip?: Iterable<string> },
+): ShaperConfig {
+  const skip = new Set(opts.skip ?? []);
+  const devices: ShaperConfigDevice[] = [];
+  if (settings.enabled) {
+    for (const [key, s] of Object.entries(settings.devices)) {
+      if (skip.has(key)) continue;
+      const addr = opts.resolve(key);
+      if (!addr || !addr.ip || !addr.mac) continue;
+      if (!isValidIp(addr.ip) || !isValidMac(addr.mac)) continue;
+      devices.push({ key, ip: addr.ip, mac: addr.mac.toLowerCase(), downKbit: s.downKbit, upKbit: s.upKbit, priority: s.priority });
+    }
+  }
+  return {
+    enabled: settings.enabled && devices.length > 0,
+    iface: opts.iface,
+    uplinkKbit: settings.uplinkKbit || 0,
+    devices,
+  };
+}
+
+export function configsEqual(a: ShaperConfig, b: ShaperConfig): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+// ---- the file the helper writes ----
+
+export interface ShaperStatsDevice {
+  ip: string;
+  downBps: number;
+  upBps: number;
+  downCapKbit: number | null;
+  upCapKbit: number | null;
+  priority: number;
+}
+
+export interface ShaperStats {
+  ts: number;
+  active: boolean;
+  iface?: string;
+  devices: Record<string, ShaperStatsDevice>;
+}
+
+export function parseStats(text: string): ShaperStats | null {
+  try {
+    const o = JSON.parse(text);
+    if (!o || typeof o !== 'object') return null;
+    return {
+      ts: Number(o.ts) || 0,
+      active: !!o.active,
+      iface: typeof o.iface === 'string' ? o.iface : undefined,
+      devices: o.devices && typeof o.devices === 'object' ? o.devices : {},
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Stats older than this are treated as stale (the helper isn't running). */
+export const STATS_FRESH_MS = 5000;
+
+export function statsAreFresh(stats: ShaperStats | null, now = Date.now()): boolean {
+  return !!stats && stats.active && now - stats.ts < STATS_FRESH_MS;
+}
+
+// ---- controller used by the app ----
+
+function writeAtomic(file: string, data: string): void {
+  const dir = path.dirname(file);
+  const tmp = path.join(dir, `.tmp-${path.basename(file)}-${process.pid}`);
+  fs.writeFileSync(tmp, data, { mode: 0o644 });
+  fs.renameSync(tmp, file);
+}
+
+/**
+ * Keeps the helper's config file in step with the current settings and device
+ * addresses, and reads back the helper's live usage for the dashboard.
+ */
+export class ShaperController {
+  private lastWritten: ShaperConfig | null = null;
+
+  constructor(
+    private readonly opts: {
+      iface: string;
+      configFile: string;
+      statsFile: string;
+      resolve: ResolveDevice;
+      skip: () => Iterable<string>;
+    },
+  ) {}
+
+  /** Regenerate the config file; writes only when it actually changed. */
+  sync(settings: ShaperSettings): ShaperConfig {
+    const config = buildShaperConfig(settings, { iface: this.opts.iface, resolve: this.opts.resolve, skip: this.opts.skip() });
+    if (!this.lastWritten || !configsEqual(this.lastWritten, config)) {
+      try {
+        writeAtomic(this.opts.configFile, JSON.stringify(config, null, 2));
+        this.lastWritten = config;
+      } catch (e) {
+        console.error(`[shaper] could not write config: ${(e as Error).message}`);
+      }
+    }
+    return config;
+  }
+
+  /** The helper's latest usage report, or null if it isn't running / no file yet. */
+  stats(): ShaperStats | null {
+    try {
+      return parseStats(fs.readFileSync(this.opts.statsFile, 'utf8'));
+    } catch {
+      return null;
+    }
+  }
+}

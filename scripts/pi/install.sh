@@ -33,6 +33,19 @@ chmod 644 /etc/systemd/system/homenetwatch.service
 systemctl daemon-reload
 systemctl enable homenetwatch >/dev/null
 systemctl restart homenetwatch
+
+# Bandwidth shaper: a separate root service for per-device usage, caps and priority.
+# It starts dormant (it does nothing until a device is enrolled from the dashboard)
+# and restores the network on stop. Optional - skipped if Python 3 isn't present.
+if command -v python3 >/dev/null 2>&1; then
+  install -m 644 "$APP/scripts/pi/homenetwatch-shaper.service" /etc/systemd/system/homenetwatch-shaper.service
+  systemctl daemon-reload
+  systemctl enable homenetwatch-shaper >/dev/null
+  systemctl restart homenetwatch-shaper || echo "Note: the bandwidth shaper service did not start; bandwidth control will be unavailable." >&2
+else
+  echo "Note: Python 3 not found; the optional bandwidth shaper was not installed." >&2
+fi
+
 sleep 8
 if systemctl is-active --quiet homenetwatch; then
   echo "INSTALL-DONE"

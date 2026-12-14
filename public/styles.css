@@ -93,7 +93,13 @@ button, .btn {
 }
 button:hover { border-color: var(--accent); }
 button.primary { background: var(--accent); border-color: var(--accent); color: white; }
+button.danger { color: var(--bad, #c0392b); }
+button.danger:hover { border-color: var(--bad, #c0392b); }
 button.link { border: none; background: none; color: var(--accent); padding: 4px 6px; }
+.ubar { height: 7px; border-radius: 5px; background: var(--line); overflow: hidden; margin: 2px 0 6px; }
+.ubar span { display: block; height: 100%; background: var(--accent); border-radius: 5px; transition: width .4s ease; }
+.bw-live { font-variant-numeric: tabular-nums; }
+input[type=number] { font: inherit; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
 input[type=text], input[type=search], input[type=date], input[type=password], select {
   font: inherit; padding: 7px 10px; border-radius: 8px;
   border: 1px solid var(--line); background: var(--panel); color: var(--text);

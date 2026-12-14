@@ -10,6 +10,7 @@ import { APPS } from './domains';
 import { Auth } from './auth';
 import { limitKey, limitStatus, localDate, type TimeLimit } from './timeLimits';
 import { cleanIp, isLocalAddress } from './dnsProxy';
+import { sanitizeDeviceSetting, sanitizeSettings, statsAreFresh, type ShaperSettings, type ShaperStats } from './shaper';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const TYPES: Record<string, string> = {
@@ -106,6 +107,13 @@ export interface ListHooks {
   refresh(): Promise<void>;
 }
 
+export interface ShaperHooks {
+  available: boolean;
+  get(): ShaperSettings;
+  save(next: ShaperSettings): void;
+  stats(): ShaperStats | null;
+}
+
 /**
  * Who may use a listener:
  * - "local": the machine itself (http://localhost), no password. Used on the PC, and on the Pi by its own scripts.
@@ -136,6 +144,7 @@ export function createHandler(
   onBlockingChanged: () => void = () => {},
   lists?: ListHooks,
   access: Access = LOCAL_ACCESS,
+  shaper?: ShaperHooks,
 ): http.RequestListener {
   const scheme = access.mode === 'lan' ? 'https' : 'http';
   const originOk = (origin: string | undefined) => {
@@ -225,6 +234,21 @@ export function createHandler(
           store.ackBlocked(key);
           return send(res, 200, { ok: true });
         }
+        // Bandwidth shaping for one device: set caps/priority, or unenroll (enrolled:false).
+        const shaperDev = p.match(/^\/api\/devices\/([^/]+)\/shaper$/);
+        if (shaperDev && req.method === 'PUT') {
+          if (!shaper?.available) return send(res, 404, { error: 'not available' });
+          const key = decodeURIComponent(shaperDev[1]);
+          if (!store.device(key)) return send(res, 404, { error: 'not found' });
+          const b = await readJson(req);
+          const cur = shaper.get();
+          const devices = { ...cur.devices };
+          if (b.enrolled === false) delete devices[key];
+          else devices[key] = sanitizeDeviceSetting({ downKbit: b.downKbit, upKbit: b.upKbit, priority: b.priority });
+          const next = sanitizeSettings({ ...cur, devices });
+          shaper.save(next);
+          return send(res, 200, { settings: next });
+        }
         // "Approved sites only": switch it on/off for a device, or add/remove one site.
         const apMatch = p.match(/^\/api\/devices\/([^/]+)\/approved$/);
         if (apMatch && req.method === 'PUT') {
@@ -268,6 +292,25 @@ export function createHandler(
               blockedNew: store.unackedBlocked(key, startOfToday()), ...approvedInfo(store, key), limits: deviceLimits(store, key) });
           }
         }
+        // ----- bandwidth shaping -----
+        if (p === '/api/shaper' && req.method === 'GET') {
+          if (!shaper?.available) return send(res, 200, { available: false });
+          const stats = shaper.stats();
+          return send(res, 200, { available: true, settings: shaper.get(), stats, live: statsAreFresh(stats), now: Date.now() });
+        }
+        if (p === '/api/shaper' && req.method === 'PUT') {
+          if (!shaper?.available) return send(res, 404, { error: 'not available' });
+          const b = await readJson(req);
+          const cur = shaper.get();
+          const next = sanitizeSettings({
+            ...cur,
+            enabled: typeof b.enabled === 'boolean' ? b.enabled : cur.enabled,
+            uplinkKbit: b.uplinkKbit ?? cur.uplinkKbit,
+          });
+          shaper.save(next);
+          return send(res, 200, { settings: next });
+        }
+
         // ----- blocking -----
         if (p === '/api/blocking' && req.method === 'GET') {
           return send(res, 200, {
@@ -416,8 +459,9 @@ export function createWebServer(
   router?: RouterHooks,
   onBlockingChanged: () => void = () => {},
   lists?: ListHooks,
+  shaper?: ShaperHooks,
 ): http.Server {
-  return http.createServer(createHandler(store, info, router, onBlockingChanged, lists, LOCAL_ACCESS));
+  return http.createServer(createHandler(store, info, router, onBlockingChanged, lists, LOCAL_ACCESS, shaper));
 }
 
 /** The dashboard for the home network: HTTPS, password required. */

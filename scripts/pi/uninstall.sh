@@ -20,6 +20,9 @@ if [ "$ASKED" != yes ]; then
   [ "$OK" = yes ] || { echo "Do that first (see docs/UNINSTALL.md). Nothing was changed."; exit 1; }
 fi
 
+# Stop the bandwidth shaper first so it restores the network (corrective ARP) before we remove it.
+systemctl disable --now homenetwatch-shaper 2>/dev/null || true
+rm -f /etc/systemd/system/homenetwatch-shaper.service
 systemctl disable --now homenetwatch 2>/dev/null || true
 rm -f /etc/systemd/system/homenetwatch.service
 systemctl daemon-reload

@@ -117,6 +117,17 @@ export const config = {
     passwordFile: path.join(APP_DIR, 'data', 'dashboard-password'),
     sessionsFile: path.join(APP_DIR, 'data', 'sessions.json'),
   },
+  /**
+   * Bandwidth shaping (per-device usage, caps, priority). The privileged helper
+   * scripts/pi/shaper.py watches configFile and writes live usage to statsFile.
+   * Pi/Linux only; on other platforms the helper simply isn't installed.
+   */
+  shaper: {
+    iface: process.env.HNW_SHAPER_IFACE ?? 'eth0',
+    configFile: process.env.HNW_SHAPER_CONFIG ?? path.join(APP_DIR, 'data', 'shaper.json'),
+    statsFile: process.env.HNW_SHAPER_STATS ?? path.join(APP_DIR, 'data', 'shaper-stats.json'),
+    available: process.platform === 'linux',
+  },
   router: {
     /** Reading the router's device list is optional and only some models are supported. */
     model: site.router?.model ?? 'none',
