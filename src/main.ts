@@ -15,7 +15,7 @@ import { BlockList } from './lists';
 import { UptimeWatch, systemEnv } from './uptime';
 import { LimitWatch } from './timeLimits';
 import { StudyWatch } from './studyGate';
-import { ShaperController } from './shaper';
+import { ShaperController, enrollmentStatus } from './shaper';
 import { BandwidthMonitor } from './bandwidth';
 
 const store = new Store(config.dbPath);
@@ -63,8 +63,14 @@ const shaper = config.shaper.available
       configFile: config.shaper.configFile,
       statsFile: config.shaper.statsFile,
       resolve: (key) => {
+        // Steer by the device's CURRENT address from the live neighbour table,
+        // never a stale stored one: a device we have no MAC for (seen only by IP),
+        // or whose MAC isn't on the network now (powered off, or a rotated Wi-Fi
+        // address), is not redirected rather than hijacking a recycled IP.
         const d = store.device(key);
-        return d ? { ip: d.ip, mac: d.mac } : null;
+        if (!d || !d.mac) return null;
+        const ip = devices.currentIp(d.mac);
+        return ip ? { ip, mac: d.mac } : null;
       },
       // Never redirect the admin PC(s) exempt from blocking.
       skip: () => blockSettings.exempt,
@@ -72,6 +78,16 @@ const shaper = config.shaper.available
   : null;
 function syncShaper() {
   shaper?.sync(store.shaperSettings());
+}
+// Why each enrolled device is or isn't actually being steered, for the dashboard.
+function shaperStatus() {
+  return enrollmentStatus(store.shaperSettings(), {
+    skip: blockSettings.exempt,
+    describe: (key) => {
+      const d = store.device(key);
+      return { mac: d?.mac ?? null, present: !!(d?.mac && devices.currentIp(d.mac)) };
+    },
+  });
 }
 
 function reloadBlocking() {
@@ -168,6 +184,7 @@ const shaperHooks = shaper
       get: () => store.shaperSettings(),
       save: (next: ReturnType<typeof store.shaperSettings>) => { store.setShaperSettings(next); syncShaper(); },
       stats: () => shaper.stats(),
+      status: () => shaperStatus(),
     }
   : undefined;
 const web = createWebServer(store, info, routerSync, reloadBlocking, listHooks, shaperHooks, bandwidthHooks);

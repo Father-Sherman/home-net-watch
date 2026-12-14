@@ -67,4 +67,12 @@ describe('DeviceResolver', () => {
     const r = new DeviceResolver(() => {}, async () => '');
     expect(r.resolve('127.0.0.1').key).toBe(THIS_PC);
   });
+  it('currentIp gives the live address for a MAC, or null when it is not present', async () => {
+    const r = new DeviceResolver(() => {}, async () => ARP);
+    await r.refresh();
+    expect(r.currentIp('d6:00:00:00:00:7b')).toBe('192.168.0.112'); // on the network now
+    expect(r.currentIp('aa:bb:cc:dd:ee:ff')).toBeNull();            // never seen -> not steerable
+    expect(r.hasIp('192.168.0.112')).toBe(true);
+    expect(r.hasIp('192.168.0.200')).toBe(false);
+  });
 });

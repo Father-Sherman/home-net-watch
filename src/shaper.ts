@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { isRandomizedMac } from './devices';
 
 /**
  * Bandwidth shaping: per-device live usage, speed caps, and priority.
@@ -153,6 +154,75 @@ export function buildShaperConfig(
 
 export function configsEqual(a: ShaperConfig, b: ShaperConfig): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
+}
+
+// ---- enrollment status (why a device is or isn't actually being steered) ----
+
+/**
+ * What is really happening to an enrolled device, so the dashboard can tell the
+ * user the truth instead of silently doing nothing:
+ *  - steered:  flowing through the Pi now; caps and priority apply.
+ *  - disabled: bandwidth control is off and the device isn't suspended.
+ *  - exempt:   on the skip list (e.g. the admin PC) — never redirected.
+ *  - no-link:  the Pi has no hardware (MAC) address for it, so it can't be
+ *              steered at the ARP layer. Happens when a device reaches the
+ *              internet without ever talking to the Pi (seen only by IP).
+ *  - offline:  we know its MAC but it isn't on the network right now — covers a
+ *              phone whose rotating Wi-Fi address has changed, or a device that's
+ *              powered off. We deliberately do NOT steer a stale address.
+ */
+export type SteerState = 'steered' | 'disabled' | 'exempt' | 'no-link' | 'offline';
+
+export interface EnrollStatus {
+  key: string;
+  priority: number;
+  suspended: boolean;
+  downKbit: number | null;
+  upKbit: number | null;
+  state: SteerState;
+  /** Enrolled under a randomized (private) Wi-Fi MAC, which phones rotate. */
+  randomized: boolean;
+}
+
+export interface DeviceInfo {
+  /** The device's stable hardware address, or null if only ever seen by IP. */
+  mac: string | null;
+  /** Is this device in the Pi's live neighbour table right now? */
+  present: boolean;
+}
+export type DescribeDevice = (key: string) => DeviceInfo;
+
+/**
+ * Classify every enrolled device by whether it is actually being steered, and if
+ * not, why. Kept in lockstep with buildShaperConfig: a device is 'steered' here
+ * exactly when buildShaperConfig would include it.
+ */
+export function enrollmentStatus(
+  settings: ShaperSettings,
+  opts: { describe: DescribeDevice; skip?: Iterable<string> },
+): EnrollStatus[] {
+  const skip = new Set(opts.skip ?? []);
+  const out: EnrollStatus[] = [];
+  for (const [key, s] of Object.entries(settings.devices)) {
+    const active = s.suspended || settings.enabled;
+    const info = opts.describe(key);
+    let state: SteerState;
+    if (!active) state = 'disabled';
+    else if (skip.has(key)) state = 'exempt';
+    else if (!info.mac || !isValidMac(info.mac)) state = 'no-link';
+    else if (!info.present) state = 'offline';
+    else state = 'steered';
+    out.push({
+      key,
+      priority: s.priority,
+      suspended: s.suspended,
+      downKbit: s.downKbit,
+      upKbit: s.upKbit,
+      state,
+      randomized: isValidMac(key) && isRandomizedMac(key),
+    });
+  }
+  return out;
 }
 
 // ---- the file the helper writes ----

@@ -1084,6 +1084,15 @@ function usageBar(bps, scaleKbit) {
   return `<div class="ubar"><span style="width:${pct.toFixed(1)}%"></span></div>`;
 }
 
+// Why an enrolled device is or isn't actually being steered: dot colour + tooltip.
+const BW_STATE = {
+  steered: ['#2e9e5b', 'Active — priority and caps apply'],
+  offline: ['#e0a400', 'Not on the network right now'],
+  'no-link': ['#e0a400', "Can't be steered — the Pi doesn't see this device directly"],
+  disabled: ['var(--muted)', 'Bandwidth control is off'],
+  exempt: ['var(--muted)', 'Admin PC — never shaped'],
+};
+
 async function bandwidthView() {
   const s = await api('/api/shaper');
   if (!s.available) {
@@ -1097,53 +1106,56 @@ async function bandwidthView() {
     return d ? (d.label ?? d.routerName ?? (d.ip ? `Unnamed (${d.ip})` : key)) : key;
   };
   const settings = s.settings;
-  const THRESH = 20000; // bits/s — ignore trickle so idle devices don't flicker in and out
-  const enrolledKeys = () => Object.keys(settings.devices);
+  const THRESH = 20000; // bits/s — below this a device reads as idle
+  let statusByKey = new Map((s.status || []).map((x) => [x.key, x]));
   const manageable = (key) => { const d = devices.find((x) => x.key === key); return !!(d && d.mac) && key !== 'this-pc' && !String(key).startsWith('ip:'); };
   let liveByKey = new Map(); // key -> { down, up, conns, ip }
   let liveOk = false;
   let lastShown = '';
+  const editing = () => view.contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName || '');
 
-  const shownKeys = () => {
-    const set = new Set(enrolledKeys());
-    for (const [key, r] of liveByKey) if (r.down + r.up > THRESH) set.add(key);
-    return [...set].sort((a, b) => {
-      const ra = liveByKey.get(a), rb = liveByKey.get(b);
-      return ((rb ? rb.down + rb.up : 0) - (ra ? ra.down + ra.up : 0));
-    });
-  };
-  const pickableList = () => devices
-    .filter((d) => !enrolledKeys().includes(d.key) && manageable(d.key))
-    .map((d) => ({ key: d.key, name: nameOf(d.key) }));
+  // Every known device: genuinely-active ones busiest-first, then everything idle by name (stable).
+  const shownKeys = () => devices.filter((d) => !d.hidden).map((d) => d.key).sort((a, b) => {
+    const ra = liveByKey.get(a), rb = liveByKey.get(b);
+    const ua = ra && ra.down + ra.up > THRESH ? ra.down + ra.up : 0;
+    const ub = rb && rb.down + rb.up > THRESH ? rb.down + rb.up : 0;
+    return ub !== ua ? ub - ua : nameOf(a).localeCompare(nameOf(b));
+  });
+
+  const rateHtml = (r) => (r.down + r.up > THRESH)
+    ? `↓ ${fmtRate(r.down)}&nbsp;&nbsp;↑ ${fmtRate(r.up)}`
+    : '<span style="color:var(--muted)">idle</span>';
+  function dotFor(key) {
+    const st = statusByKey.get(key);
+    if (!st) return { color: 'var(--muted)', title: manageable(key) ? 'Not managed' : 'Not shaped' };
+    const [color, base] = BW_STATE[st.state] || BW_STATE.disabled;
+    let title = base;
+    if (st.randomized && (st.state === 'offline' || st.state === 'no-link')) title += ' — rotating Wi-Fi address; re-add if needed';
+    return { color, title };
+  }
 
   function cardHtml(key) {
     const r = liveByKey.get(key) || { down: 0, up: 0, ip: '' };
     const dev = devices.find((x) => x.key === key);
     const ip = r.ip || dev?.ip || '';
     const c = settings.devices[key];
-    const enrolled = !!c;
-    const downScale = (c && c.downKbit) || settings.downlinkKbit || 50000;
-    const upScale = (c && c.upKbit) || settings.uplinkKbit || 50000;
-    const action = enrolled
-      ? '<button class="btn danger bw-remove">Remove</button>'
-      : (manageable(key) ? '<button class="btn bw-manage">Manage</button>' : '<span class="small" style="color:var(--muted)">not managed</span>');
-    let controls = '';
-    if (enrolled) {
-      const prioOpts = [1, 2, 3, 4, 5].map((n) =>
-        `<option value="${n}" ${c.priority === n ? 'selected' : ''}>${n === 1 ? '1 (highest)' : n === 5 ? '5 (lowest)' : n}</option>`).join('');
-      controls = `<div class="row small" style="gap:12px;flex-wrap:wrap;margin-top:8px">
-        <label>Download cap (Mbps) <input type="number" min="0.064" step="0.5" class="bw-down-cap" value="${kbitToMbps(c.downKbit)}" placeholder="none" style="width:5em"></label>
-        <label>Upload cap (Mbps) <input type="number" min="0.064" step="0.5" class="bw-up-cap" value="${kbitToMbps(c.upKbit)}" placeholder="none" style="width:5em"></label>
-        <label>Priority <select class="bw-prio">${prioOpts}</select></label>
-      </div>`;
+    const dot = dotFor(key);
+    let controls;
+    if (c) {
+      const prioOpts = [1, 2, 3, 4, 5].map((n) => `<option value="${n}" ${c.priority === n ? 'selected' : ''}>P${n}</option>`).join('');
+      controls = `<select class="bw-prio" title="Priority (1 = highest)">${prioOpts}</select>
+        <input type="number" min="0.064" step="0.5" class="bw-down-cap" value="${kbitToMbps(c.downKbit)}" placeholder="↓ cap" title="Download cap (Mbps)" style="width:5.6em">
+        <input type="number" min="0.064" step="0.5" class="bw-up-cap" value="${kbitToMbps(c.upKbit)}" placeholder="↑ cap" title="Upload cap (Mbps)" style="width:5.6em">
+        <button class="btn danger bw-remove" title="Stop managing">✕</button>`;
+    } else {
+      controls = manageable(key) ? '<button class="btn bw-manage">Manage</button>' : '<span class="small" style="color:var(--muted)">—</span>';
     }
-    return `<div class="panel bw-dev" data-key="${esc(key)}" style="margin-bottom:10px">
-      <div class="row"><strong>${esc(nameOf(key))}</strong>${ip ? ` <span class="small" style="color:var(--muted)">${esc(ip)}</span>` : ''}<span class="spacer"></span>${action}</div>
-      <div class="bw-live small" style="margin:6px 0">
-        <div>↓ <span class="bw-down">${fmtRate(r.down)}</span></div>${usageBar(r.down, downScale)}
-        <div>↑ <span class="bw-up">${fmtRate(r.up)}</span></div>${usageBar(r.up, upScale)}
-      </div>
-      ${controls}
+    return `<div class="bw-dev" data-key="${esc(key)}" style="display:flex;align-items:center;gap:8px;padding:6px 2px;border-bottom:1px solid var(--border,#2a2a2a)">
+      <span class="bw-dot" title="${esc(dot.title)}" style="color:${dot.color};font-size:10px">●</span>
+      <span style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:8.5em">${esc(nameOf(key))}</span>
+      <span class="small" style="color:var(--muted);white-space:nowrap">${esc(ip)}</span>
+      <span class="bw-rate small" style="margin-left:auto;white-space:nowrap;text-align:right">${rateHtml(r)}</span>
+      <span class="row" style="gap:4px;flex-wrap:wrap;justify-content:flex-end">${controls}</span>
     </div>`;
   }
 
@@ -1175,54 +1187,32 @@ async function bandwidthView() {
     if (!cards) return;
     cards.innerHTML = keys.length
       ? keys.map(cardHtml).join('')
-      : (liveOk ? '<p class="small">No devices are using the internet right now.</p>' : '<p class="small">Reading usage from the router…</p>');
+      : (liveOk ? '<p class="small">No devices found.</p>' : '<p class="small">Reading usage from the router…</p>');
     cards.querySelectorAll('.bw-dev').forEach(bindCard);
-    const addWrap = view.querySelector('#bw-add-wrap');
-    if (addWrap) {
-      const pick = pickableList();
-      addWrap.innerHTML = pick.length
-        ? `<select id="bw-add"><option value="">Manage another device…</option>${pick.map((d) => `<option value="${esc(d.key)}">${esc(d.name)}</option>`).join('')}</select>`
-        : '';
-      const add = view.querySelector('#bw-add');
-      if (add) add.onchange = async (e) => {
-        if (!e.target.value) return;
-        const r = await api(`/api/devices/${encodeURIComponent(e.target.value)}/shaper`, { method: 'PUT', body: JSON.stringify({ priority: 3 }) });
-        Object.assign(settings, r.settings); renderCards();
-      };
-    }
   }
 
   function updateNumbers() {
     view.querySelectorAll('#bw-cards .bw-dev').forEach((el) => {
       const key = el.dataset.key;
       const r = liveByKey.get(key) || { down: 0, up: 0 };
-      const c = settings.devices[key];
-      const downScale = (c && c.downKbit) || settings.downlinkKbit || 50000;
-      const upScale = (c && c.upKbit) || settings.uplinkKbit || 50000;
-      el.querySelector('.bw-down').textContent = fmtRate(r.down);
-      el.querySelector('.bw-up').textContent = fmtRate(r.up);
-      const bars = el.querySelectorAll('.ubar span');
-      if (bars[0]) bars[0].style.width = `${Math.min(100, (r.down / (downScale * 1000)) * 100).toFixed(1)}%`;
-      if (bars[1]) bars[1].style.width = `${Math.min(100, (r.up / (upScale * 1000)) * 100).toFixed(1)}%`;
+      el.querySelector('.bw-rate').innerHTML = rateHtml(r);
+      const dot = el.querySelector('.bw-dot'); const d = dotFor(key);
+      if (dot) { dot.style.color = d.color; dot.title = d.title; }
     });
   }
 
   view.innerHTML = `
     <h1>Bandwidth</h1>
-    <p class="sub">Who's using the internet right now. Give a device priority when the line is busy, or cap one.</p>
-    <div class="notice">Usage is read from your router, so every device shows up. Giving a device priority or a cap sends
-      its traffic through the Pi so it can be shaped; if the Pi is ever off, it returns to the router on its own within a few minutes.</div>
-    <div class="panel" style="margin:10px 0">
-      <label class="row"><input type="checkbox" id="bw-enabled" ${settings.enabled ? 'checked' : ''}>
-        <span>&nbsp;Turn on bandwidth control</span></label>
-      <div class="small" style="margin-top:6px">Your internet plan's speed (Mbps) — needed for priority to work:
-        <label style="margin-right:8px">Download <input type="number" id="bw-downlink" min="1" step="1" value="${settings.downlinkKbit ? Math.round(settings.downlinkKbit / 1000) : ''}" placeholder="e.g. 200" style="width:5em"></label>
-        <label>Upload <input type="number" id="bw-uplink" min="1" step="1" value="${settings.uplinkKbit ? Math.round(settings.uplinkKbit / 1000) : ''}" placeholder="e.g. 20" style="width:5em"></label>
-        <div class="hint" style="margin-top:4px">Priority decides between the devices you manage: a favored device (1) takes what it needs; others (4–5) yield while it's busy and run full speed when it's idle.</div>
+    <p class="sub">Every device and what it's using. Manage one to give it priority or a cap.</p>
+    <div class="panel" style="margin:8px 0;padding:8px 10px">
+      <label class="row" style="gap:6px"><input type="checkbox" id="bw-enabled" ${settings.enabled ? 'checked' : ''}><span>Bandwidth control</span></label>
+      <div class="small row" style="gap:10px;margin-top:6px;flex-wrap:wrap">
+        <span style="color:var(--muted)">Plan speed, Mbps (needed for priority):</span>
+        <label>↓ <input type="number" id="bw-downlink" min="1" step="1" value="${settings.downlinkKbit ? Math.round(settings.downlinkKbit / 1000) : ''}" placeholder="200" style="width:4.5em"></label>
+        <label>↑ <input type="number" id="bw-uplink" min="1" step="1" value="${settings.uplinkKbit ? Math.round(settings.uplinkKbit / 1000) : ''}" placeholder="20" style="width:4.5em"></label>
       </div>
     </div>
-    <div id="bw-cards"></div>
-    <div id="bw-add-wrap" class="panel row" style="margin-top:10px"></div>`;
+    <div id="bw-cards"></div>`;
 
   view.querySelector('#bw-enabled').onchange = async (e) => {
     await api('/api/shaper', { method: 'PUT', body: JSON.stringify({ enabled: e.target.checked }) });
@@ -1239,18 +1229,28 @@ async function bandwidthView() {
 
   renderCards();
 
-  // Live per-device usage from the router's NAT table, refreshed while on this page.
+  // Live usage from the router's NAT table; refresh enrollment status every ~10s so dots stay honest.
   clearInterval(liveTimer);
+  let tick = 0;
   const poll = async () => {
     if (!location.hash.startsWith('#/bandwidth')) return clearInterval(liveTimer);
-    let data;
-    try { data = await api('/api/bandwidth/live'); } catch { return; }
-    if (!data.available) { liveOk = false; return; }
-    liveOk = true;
-    liveByKey = new Map((data.devices || []).map((d) => [d.key, { down: d.downBitsPerSec, up: d.upBitsPerSec, conns: d.conns, ip: d.ip }]));
-    // Re-render when the set of shown devices changes, unless the user is editing a field.
-    const focused = view.contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName || '');
-    if (shownKeys().join(',') !== lastShown && !focused) renderCards();
+    try {
+      const data = await api('/api/bandwidth/live');
+      liveOk = !!data.available;
+      if (liveOk) liveByKey = new Map((data.devices || []).map((d) => [d.key, { down: d.downBitsPerSec, up: d.upBitsPerSec, conns: d.conns, ip: d.ip }]));
+    } catch { /* keep last numbers */ }
+    if (tick++ % 4 === 0) {
+      try {
+        const sh = await api('/api/shaper');
+        if (sh.available) {
+          statusByKey = new Map((sh.status || []).map((x) => [x.key, x]));
+          const before = Object.keys(settings.devices).sort().join(',');
+          Object.assign(settings, sh.settings);
+          if (Object.keys(sh.settings.devices).sort().join(',') !== before && !editing()) { renderCards(); return; }
+        }
+      } catch { /* ignore */ }
+    }
+    if (shownKeys().join(',') !== lastShown && !editing()) renderCards();
     else updateNumbers();
   };
   await poll();

@@ -4,6 +4,7 @@ import {
   sanitizeSettings,
   buildShaperConfig,
   configsEqual,
+  enrollmentStatus,
   parseStats,
   statsAreFresh,
   DEFAULT_PRIORITY,
@@ -130,6 +131,58 @@ describe('buildShaperConfig', () => {
     expect(configsEqual(a, b)).toBe(true);
     const c = buildShaperConfig(settings({ uplinkKbit: 30000 }), { iface: 'eth0', resolve });
     expect(configsEqual(a, c)).toBe(false);
+  });
+});
+
+describe('enrollmentStatus', () => {
+  const RANDOM_MAC = MAC;                       // e6:.. has the locally-administered bit set
+  const FIXED_MAC = '00:11:22:33:44:55';        // a real hardware address
+  const present = (mac: string | null) => () => ({ mac, present: true });
+
+  it('reports a present, steered device', () => {
+    const st = enrollmentStatus(settings(), { describe: present(RANDOM_MAC) });
+    expect(st).toHaveLength(1);
+    expect(st[0]).toMatchObject({ key: MAC, state: 'steered', priority: 3, randomized: true });
+  });
+
+  it('flags a device the Pi has no MAC for as no-link (the bandwidth-page / IP-only case)', () => {
+    const st = enrollmentStatus(settings(), { describe: () => ({ mac: null, present: false }) });
+    expect(st[0].state).toBe('no-link');
+  });
+
+  it('flags an enrolled device that is not on the network now as offline (covers a rotated MAC)', () => {
+    const st = enrollmentStatus(settings(), { describe: () => ({ mac: RANDOM_MAC, present: false }) });
+    expect(st[0].state).toBe('offline');
+    expect(st[0].randomized).toBe(true);
+  });
+
+  it('reports the admin PC / skip-listed device as exempt', () => {
+    const st = enrollmentStatus(settings(), { describe: present(RANDOM_MAC), skip: [MAC] });
+    expect(st[0].state).toBe('exempt');
+  });
+
+  it('reports disabled when bandwidth control is off and the device is not suspended', () => {
+    const st = enrollmentStatus(settings({ enabled: false }), { describe: present(RANDOM_MAC) });
+    expect(st[0].state).toBe('disabled');
+  });
+
+  it('a suspended device is steered even while bandwidth control is off', () => {
+    const s = sanitizeSettings({ enabled: false, devices: { [MAC]: { suspended: true } as never } });
+    const st = enrollmentStatus(s, { describe: present(RANDOM_MAC) });
+    expect(st[0].state).toBe('steered');
+  });
+
+  it('marks a fixed hardware address as not randomized', () => {
+    const s = sanitizeSettings({ enabled: true, devices: { [FIXED_MAC]: { priority: 2 } as never } });
+    const st = enrollmentStatus(s, { describe: present(FIXED_MAC) });
+    expect(st[0].randomized).toBe(false);
+  });
+
+  it("agrees with buildShaperConfig on exactly which devices are steered", () => {
+    const resolve = (key: string) => (key === MAC ? { ip: '192.168.0.110', mac: MAC } : null);
+    const cfg = buildShaperConfig(settings(), { iface: 'eth0', resolve });
+    const steered = enrollmentStatus(settings(), { describe: present(MAC) }).filter((x) => x.state === 'steered').map((x) => x.key);
+    expect(steered).toEqual(cfg.devices.map((d) => d.key));
   });
 });
 

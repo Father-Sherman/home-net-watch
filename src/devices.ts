@@ -86,6 +86,23 @@ export class DeviceResolver {
     void this.refresh();
   }
 
+  /** Is this IP in the live neighbour table right now? */
+  hasIp(ip: string): boolean {
+    this.requestRefresh(60_000);
+    return this.ipToMac.has(ip);
+  }
+
+  /**
+   * The IP currently mapped to this MAC in the live neighbour table, or null if
+   * the device isn't present. Used to steer by a device's CURRENT address rather
+   * than a stale stored one (so a rotated/offline device is never redirected).
+   */
+  currentIp(mac: string): string | null {
+    this.requestRefresh(60_000);
+    for (const [ip, m] of this.ipToMac) if (m === mac) return ip;
+    return null;
+  }
+
   refresh(): Promise<void> {
     if (this.inFlight) return this.inFlight;
     this.lastRefresh = Date.now();

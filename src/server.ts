@@ -11,7 +11,7 @@ import { Auth } from './auth';
 import { limitKey, limitStatus, localDate, usedMinutes, type TimeLimit } from './timeLimits';
 import { DEFAULT_STUDY_MINUTES, type StudyGate } from './studyGate';
 import { cleanIp, isLocalAddress } from './dnsProxy';
-import { sanitizeDeviceSetting, sanitizeSettings, statsAreFresh, type ShaperSettings, type ShaperStats } from './shaper';
+import { sanitizeDeviceSetting, sanitizeSettings, statsAreFresh, type ShaperSettings, type ShaperStats, type EnrollStatus } from './shaper';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const TYPES: Record<string, string> = {
@@ -113,6 +113,7 @@ export interface ShaperHooks {
   get(): ShaperSettings;
   save(next: ShaperSettings): void;
   stats(): ShaperStats | null;
+  status?(): EnrollStatus[];
 }
 
 export interface BandwidthLiveDevice { key: string; ip: string; downBitsPerSec: number; upBitsPerSec: number; conns: number }
@@ -346,7 +347,8 @@ export function createHandler(
         if (p === '/api/shaper' && req.method === 'GET') {
           if (!shaper?.available) return send(res, 200, { available: false });
           const stats = shaper.stats();
-          return send(res, 200, { available: true, settings: shaper.get(), stats, live: statsAreFresh(stats), now: Date.now() });
+          const status = shaper.status ? shaper.status() : [];
+          return send(res, 200, { available: true, settings: shaper.get(), stats, status, live: statsAreFresh(stats), now: Date.now() });
         }
         if (p === '/api/shaper' && req.method === 'PUT') {
           if (!shaper?.available) return send(res, 404, { error: 'not available' });
