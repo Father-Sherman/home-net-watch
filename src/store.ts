@@ -522,6 +522,13 @@ export class Store {
     return d ? this.deviceJson(d) : null;
   }
 
+  /** Keys of devices that can be steered through the Pi (have a MAC, not hidden): the
+   * auto-manage candidate set. Excludes IP-only and This-PC entries, which have no MAC. */
+  steerableKeys(): string[] {
+    const rows = this.db.prepare(`SELECT key FROM devices WHERE hidden = 0 AND mac IS NOT NULL`).all() as Row[];
+    return rows.map((r) => r.key as string);
+  }
+
   /** Everything one device did between two times: visits, a per-site summary and lookups per hour. */
   /**
    * One entry per local calendar day from `from` on: lookups the person made (not background),

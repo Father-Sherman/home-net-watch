@@ -1,6 +1,6 @@
 import { getDomain } from 'tldts';
 import { APPS } from './domains';
-import type { StudyGate } from './studyGate';
+import { DEFAULT_STUDY_LOCK, type StudyGate, type StudyLock } from './studyGate';
 
 /** One blocking rule. `device` null = everyone. `startMin`/`endMin` null = always. */
 export interface BlockRule {
@@ -32,11 +32,13 @@ export interface BlockSettings {
   approved: Record<string, ApprovedSites>;
   /** "Study the scriptures first" per device: when `on`, YouTube is blocked until the daily study time is met. */
   studyGate: Record<string, StudyGate>;
+  /** Household "study lock": one device's scripture study brings a group of devices online (see studyGate.ts). */
+  studyLock: StudyLock;
 }
 
 export interface ApprovedSites { on: boolean; sites: string[] }
 
-export const DEFAULT_SETTINGS: BlockSettings = { safeSearch: false, youtube: 'off', exempt: [], preventBypass: false, lists: [], strictSearch: false, approved: {}, studyGate: {} };
+export const DEFAULT_SETTINGS: BlockSettings = { safeSearch: false, youtube: 'off', exempt: [], preventBypass: false, lists: [], strictSearch: false, approved: {}, studyGate: {}, studyLock: DEFAULT_STUDY_LOCK };
 
 /**
  * What a phone, tablet or computer needs to stay connected, signed in, on time and up to date.
@@ -216,10 +218,14 @@ export function decide(
   limitHit: (domain: string, device: string) => { id: number } | null = () => null,
   /** Whether a study gate is holding YouTube back on this device until study is done (see studyGate.ts). */
   studyBlocks: (domain: string, device: string) => boolean = () => false,
+  /** Whether a household study lock is holding this device offline until another device studies. */
+  lockBlocks: (domain: string, device: string) => boolean = () => false,
 ): Decision {
   if (settings.preventBypass && BYPASS_CANARIES.some((c) => matches(domain, c))) {
     return { action: 'block', reason: 'bypass-canary', list: 'bypass', nxdomain: true };
   }
+  // Household "study lock": this device stays offline (church sites excepted) until the study is earned.
+  if (lockBlocks(domain, device)) return { action: 'block', reason: 'study-lock', list: 'study-lock' };
   const rule = findBlockingRule(rules, domain, device, now);
   if (rule) return { action: 'block', reason: 'rule', ruleId: rule.id };
   const limit = limitHit(domain, device);

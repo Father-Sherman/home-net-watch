@@ -548,6 +548,51 @@ function studyHtml(st, isToday) {
   </div>`;
 }
 
+/**
+ * The household "study lock" panel on the Blocking page: one device's scripture study brings a
+ * whole group of devices online. `sl` is { lock, status } from /api/studylock.
+ */
+function studyLockHtml(sl, named, devName) {
+  const lock = sl?.lock ?? { on: false, minutes: 30, source: null, devices: [] };
+  const st = sl?.status ?? { on: false, required: lock.minutes, studied: 0, earned: false };
+  const head = `<label class="toggle"><input type="checkbox" id="slOn" ${lock.on ? 'checked' : ''}> <strong>Study lock</strong></label>`;
+  const intro = `<p class="small">Pick one <em>study device</em> and a group of devices to lock. The locked devices stay offline —
+    only the Church's scripture sites load — until the study device finishes its daily scripture study. Then the whole group
+    comes online until midnight. Scripture sites always work, so study is always possible.</p>`;
+  const sourceSel = `<div class="row" style="margin-top:10px">
+    <label>Study device
+      <select id="slSource"><option value="">— pick one —</option>
+        ${named.map((d) => `<option value="${esc(d.key)}" ${d.key === lock.source ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}
+      </select></label></div>`;
+  const group = `<p class="small" style="margin:12px 0 4px">Keep these devices offline until then:</p>
+    <div class="chips">${named.map((d) => `
+      <label class="chip" style="cursor:pointer"><input type="checkbox" data-sl="${esc(d.key)}" ${lock.devices.includes(d.key) ? 'checked' : ''}> ${esc(d.name)}</label>`).join('') || '<span class="small">No devices yet.</span>'}</div>`;
+  const target = `<form id="slTarget" class="row" style="margin-top:12px">
+      <label>Study needed (minutes) <input type="number" id="slMinutes" min="1" max="600" step="5" value="${st.required}" style="width:5em"></label>
+      <button type="submit">Save</button></form>`;
+  if (!lock.on) {
+    return `<div class="panel study-panel">${head}${intro}${sourceSel}${group}${target}</div>`;
+  }
+  // On: show the live state. If it isn't actually in force, say what's missing.
+  let statusLine;
+  if (!st.on) {
+    statusLine = `<p class="small" style="color:var(--bad);margin:10px 0 0">Not active yet — pick a study device and at least one device to lock.</p>`;
+  } else {
+    const who = devName(lock.source);
+    const pct = Math.min(100, Math.round((st.studied / Math.max(1, st.required)) * 100));
+    const locked = lock.devices.map((k) => devName(k)).join(', ');
+    statusLine = `<div class="limit-row${st.earned ? ' earned' : ''}" style="margin-top:12px">
+        <div class="row"><span><strong>${esc(who)}'s study today</strong></span><span class="spacer"></span>
+          <span class="small">${st.earned ? '<strong>group online ✓</strong> · ' : ''}${st.studied} of ${st.required} min</span></div>
+        <div class="limit-bar"><div style="width:${pct}%"></div></div>
+        <p class="small" style="margin:6px 0 0">${st.earned
+          ? `${esc(locked)} are online for the rest of today.`
+          : `${esc(locked)} can reach only the scripture sites until ${esc(who)} finishes ${st.required} minutes of study.`}</p>
+      </div>`;
+  }
+  return `<div class="panel study-panel on${st.earned ? ' done' : ''}">${head}${intro}${sourceSel}${group}${target}${statusLine}</div>`;
+}
+
 /** Today's daily time limits for this device, with a bar and "+15 min today". */
 function limitsHtml(limits, isToday) {
   if (!limits?.length || !isToday) return '';
@@ -823,12 +868,21 @@ function describeRule(r, devName) {
 }
 
 async function blockingView(params) {
-  const [{ settings, rules, apps, lists, limits }, { devices }] = await Promise.all([api('/api/blocking'), api('/api/devices')]);
+  const [{ settings, rules, apps, lists, limits }, { devices }, slData] = await Promise.all([api('/api/blocking'), api('/api/devices'), api('/api/studylock')]);
   const named = devices.filter((d) => !d.hidden || d.label).map((d) => ({ key: d.key, name: d.label ?? d.routerName ?? (d.ip ? `Unnamed (${d.ip})` : d.key) }));
   const devName = (k) => named.find((d) => d.key === k)?.name ?? devices.find((d) => d.key === k)?.label ?? 'a removed device';
   const pre = { type: params.get('type') ?? 'app', target: params.get('target') ?? '', device: params.get('device') ?? '' };
 
   const save = async (patch) => { await api('/api/blocking/settings', { method: 'PUT', body: JSON.stringify(patch) }); blockingView(params); };
+  const saveLock = async (patch) => { await api('/api/studylock', { method: 'PUT', body: JSON.stringify(patch) }); blockingView(params); };
+  const ruleRow = (r) => `
+        <tr>
+          <td><label class="toggle"><input type="checkbox" data-enable="${r.id}" ${r.enabled ? 'checked' : ''} title="On/off"></label></td>
+          <td style="${r.enabled ? '' : 'opacity:.55'}">${describeRule(r, devName)}</td>
+          <td class="num"><button class="link" data-del="${r.id}">Delete</button></td>
+        </tr>`;
+  const siteRules = rules.filter((r) => r.targetType === 'domain'); // website names kept behind a dropdown
+  const otherRules = rules.filter((r) => r.targetType !== 'domain');
 
   view.innerHTML = `
     <h1>Blocking</h1>
@@ -874,14 +928,18 @@ async function blockingView(params) {
       <p class="small">Doesn't stop VPN apps or Android "Private DNS" set by hand. The watch list words <code>vpn</code> and <code>proxy</code> help spot those.</p>
     </div>
 
+    <h2>Study lock</h2>
+    ${studyLockHtml(slData, named, devName)}
+
     <h2>Block rules</h2>
     <div class="panel" style="padding:4px 6px">
-      ${rules.length ? `<table><tbody>${rules.map((r) => `
-        <tr>
-          <td><label class="toggle"><input type="checkbox" data-enable="${r.id}" ${r.enabled ? 'checked' : ''} title="On/off"></label></td>
-          <td style="${r.enabled ? '' : 'opacity:.55'}">${describeRule(r, devName)}</td>
-          <td class="num"><button class="link" data-del="${r.id}">Delete</button></td>
-        </tr>`).join('')}</tbody></table>` : '<div class="empty">No rules yet. Add one below.</div>'}
+      ${rules.length ? `
+        ${otherRules.length ? `<table><tbody>${otherRules.map(ruleRow).join('')}</tbody></table>` : ''}
+        ${siteRules.length ? `<details class="rule-sites"${otherRules.length ? ' style="margin-top:6px"' : ''}>
+          <summary>Blocked websites (${siteRules.length})</summary>
+          <table style="margin-top:4px"><tbody>${siteRules.map(ruleRow).join('')}</tbody></table>
+        </details>` : ''}`
+        : '<div class="empty">No rules yet. Add one below.</div>'}
     </div>
 
     <h2 id="add">Add a rule</h2>
@@ -969,6 +1027,16 @@ async function blockingView(params) {
   view.querySelectorAll('[data-exempt]').forEach((cb) => cb.addEventListener('change', () => {
     save({ exempt: [...view.querySelectorAll('[data-exempt]:checked')].map((x) => x.dataset.exempt) });
   }));
+  view.querySelector('#slOn')?.addEventListener('change', (e) => saveLock({ on: e.target.checked }));
+  view.querySelector('#slSource')?.addEventListener('change', (e) => saveLock({ source: e.target.value || null }));
+  view.querySelectorAll('[data-sl]').forEach((cb) => cb.addEventListener('change', () => {
+    saveLock({ devices: [...view.querySelectorAll('[data-sl]:checked')].map((x) => x.dataset.sl) });
+  }));
+  view.querySelector('#slTarget')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const n = parseInt(view.querySelector('#slMinutes').value, 10);
+    if (n > 0) saveLock({ minutes: n });
+  });
   view.querySelectorAll('[data-enable]').forEach((cb) => cb.addEventListener('change', async () => {
     await api(`/api/blocking/rules/${cb.dataset.enable}`, { method: 'PATCH', body: JSON.stringify({ enabled: cb.checked }) });
     blockingView(params);
@@ -1111,20 +1179,31 @@ async function bandwidthView() {
   const manageable = (key) => { const d = devices.find((x) => x.key === key); return !!(d && d.mac) && key !== 'this-pc' && !String(key).startsWith('ip:'); };
   let liveByKey = new Map(); // key -> { down, up, conns, ip }
   let liveOk = false;
-  let lastShown = '';
+  let lastMembers = '';   // which devices are shown (order-independent)
+  let lastOrderAt = 0;    // when the rows were last re-sorted
+  const lastRate = new Map();   // key -> { down, up, at } : most recent real usage, held briefly
+  const HOLD_MS = 12000;        // keep showing a device's last usage this long after its final burst
+  const memberSig = () => devices.filter((d) => !d.hidden).map((d) => d.key).sort().join(',');
   const editing = () => view.contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName || '');
 
-  // Every known device: genuinely-active ones busiest-first, then everything idle by name (stable).
+  // Order by who used bandwidth most recently (then biggest, then name). Devices that
+  // haven't used any this session sink to the bottom alphabetically.
   const shownKeys = () => devices.filter((d) => !d.hidden).map((d) => d.key).sort((a, b) => {
-    const ra = liveByKey.get(a), rb = liveByKey.get(b);
-    const ua = ra && ra.down + ra.up > THRESH ? ra.down + ra.up : 0;
-    const ub = rb && rb.down + rb.up > THRESH ? rb.down + rb.up : 0;
-    return ub !== ua ? ub - ua : nameOf(a).localeCompare(nameOf(b));
+    const la = lastRate.get(a), lb = lastRate.get(b);
+    const ta = la ? la.at : 0, tb = lb ? lb.at : 0;
+    if (tb !== ta) return tb - ta;
+    const ma = la ? la.down + la.up : 0, mb = lb ? lb.down + lb.up : 0;
+    if (mb !== ma) return mb - ma;
+    return nameOf(a).localeCompare(nameOf(b));
   });
 
-  const rateHtml = (r) => (r.down + r.up > THRESH)
-    ? `↓ ${fmtRate(r.down)}&nbsp;&nbsp;↑ ${fmtRate(r.up)}`
-    : '<span style="color:var(--muted)">idle</span>';
+  const rateHtml = (key) => {
+    const r = liveByKey.get(key) || { down: 0, up: 0 };
+    if (r.down + r.up > THRESH) return `↓ ${fmtRate(r.down)}&nbsp;&nbsp;↑ ${fmtRate(r.up)}`;
+    const held = lastRate.get(key); // linger on the last real usage so it doesn't flash to idle
+    if (held && Date.now() - held.at < HOLD_MS) return `↓ ${fmtRate(held.down)}&nbsp;&nbsp;↑ ${fmtRate(held.up)}`;
+    return '<span style="color:var(--muted)">idle</span>';
+  };
   function dotFor(key) {
     const st = statusByKey.get(key);
     if (!st) return { color: 'var(--muted)', title: manageable(key) ? 'Not managed' : 'Not shaped' };
@@ -1138,23 +1217,23 @@ async function bandwidthView() {
     const r = liveByKey.get(key) || { down: 0, up: 0, ip: '' };
     const dev = devices.find((x) => x.key === key);
     const ip = r.ip || dev?.ip || '';
-    const c = settings.devices[key];
     const dot = dotFor(key);
     let controls;
-    if (c) {
-      const prioOpts = [1, 2, 3, 4, 5].map((n) => `<option value="${n}" ${c.priority === n ? 'selected' : ''}>P${n}</option>`).join('');
+    if (manageable(key)) {
+      // Every steerable device is auto-managed at P3; the controls just set overrides.
+      const c = settings.devices[key] || { priority: 3, downKbit: null, upKbit: null };
+      const prioOpts = [1, 2, 3, 4, 5].map((n) => `<option value="${n}" ${(c.priority || 3) === n ? 'selected' : ''}>P${n}</option>`).join('');
       controls = `<select class="bw-prio" title="Priority (1 = highest)">${prioOpts}</select>
         <input type="number" min="0.064" step="0.5" class="bw-down-cap" value="${kbitToMbps(c.downKbit)}" placeholder="↓ cap" title="Download cap (Mbps)" style="width:5.6em">
-        <input type="number" min="0.064" step="0.5" class="bw-up-cap" value="${kbitToMbps(c.upKbit)}" placeholder="↑ cap" title="Upload cap (Mbps)" style="width:5.6em">
-        <button class="btn danger bw-remove" title="Stop managing">✕</button>`;
+        <input type="number" min="0.064" step="0.5" class="bw-up-cap" value="${kbitToMbps(c.upKbit)}" placeholder="↑ cap" title="Upload cap (Mbps)" style="width:5.6em">`;
     } else {
-      controls = manageable(key) ? '<button class="btn bw-manage">Manage</button>' : '<span class="small" style="color:var(--muted)">—</span>';
+      controls = '<span class="small" style="color:var(--muted)">—</span>';
     }
     return `<div class="bw-dev" data-key="${esc(key)}" style="display:flex;align-items:center;gap:8px;padding:6px 2px;border-bottom:1px solid var(--border,#2a2a2a)">
       <span class="bw-dot" title="${esc(dot.title)}" style="color:${dot.color};font-size:10px">●</span>
       <span style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:8.5em">${esc(nameOf(key))}</span>
       <span class="small" style="color:var(--muted);white-space:nowrap">${esc(ip)}</span>
-      <span class="bw-rate small" style="margin-left:auto;white-space:nowrap;text-align:right">${rateHtml(r)}</span>
+      <span class="bw-rate small" style="margin-left:auto;white-space:nowrap;text-align:right">${rateHtml(key)}</span>
       <span class="row" style="gap:4px;flex-wrap:wrap;justify-content:flex-end">${controls}</span>
     </div>`;
   }
@@ -1162,19 +1241,11 @@ async function bandwidthView() {
   function bindCard(el) {
     const key = el.dataset.key;
     const save = async (patch) => {
-      const c = settings.devices[key] || {};
+      const c = settings.devices[key] || { priority: 3, downKbit: null, upKbit: null };
       const r = await api(`/api/devices/${encodeURIComponent(key)}/shaper`,
         { method: 'PUT', body: JSON.stringify({ downKbit: c.downKbit, upKbit: c.upKbit, priority: c.priority, ...patch }) });
       Object.assign(settings, r.settings);
     };
-    el.querySelector('.bw-remove')?.addEventListener('click', async () => {
-      const r = await api(`/api/devices/${encodeURIComponent(key)}/shaper`, { method: 'PUT', body: JSON.stringify({ enrolled: false }) });
-      Object.assign(settings, r.settings); renderCards();
-    });
-    el.querySelector('.bw-manage')?.addEventListener('click', async () => {
-      const r = await api(`/api/devices/${encodeURIComponent(key)}/shaper`, { method: 'PUT', body: JSON.stringify({ priority: 3 }) });
-      Object.assign(settings, r.settings); renderCards();
-    });
     el.querySelector('.bw-down-cap')?.addEventListener('change', (e) => save({ downKbit: mbpsToKbit(e.target.value) }));
     el.querySelector('.bw-up-cap')?.addEventListener('change', (e) => save({ upKbit: mbpsToKbit(e.target.value) }));
     el.querySelector('.bw-prio')?.addEventListener('change', (e) => save({ priority: Number(e.target.value) }));
@@ -1182,7 +1253,8 @@ async function bandwidthView() {
 
   function renderCards() {
     const keys = shownKeys();
-    lastShown = keys.join(',');
+    lastMembers = memberSig();
+    lastOrderAt = Date.now();
     const cards = view.querySelector('#bw-cards');
     if (!cards) return;
     cards.innerHTML = keys.length
@@ -1194,8 +1266,7 @@ async function bandwidthView() {
   function updateNumbers() {
     view.querySelectorAll('#bw-cards .bw-dev').forEach((el) => {
       const key = el.dataset.key;
-      const r = liveByKey.get(key) || { down: 0, up: 0 };
-      el.querySelector('.bw-rate').innerHTML = rateHtml(r);
+      el.querySelector('.bw-rate').innerHTML = rateHtml(key);
       const dot = el.querySelector('.bw-dot'); const d = dotFor(key);
       if (dot) { dot.style.color = d.color; dot.title = d.title; }
     });
@@ -1203,7 +1274,7 @@ async function bandwidthView() {
 
   view.innerHTML = `
     <h1>Bandwidth</h1>
-    <p class="sub">Every device and what it's using. Manage one to give it priority or a cap.</p>
+    <p class="sub">Every device and what it's using. Give any device a priority or a cap.</p>
     <div class="panel" style="margin:8px 0;padding:8px 10px">
       <label class="row" style="gap:6px"><input type="checkbox" id="bw-enabled" ${settings.enabled ? 'checked' : ''}><span>Bandwidth control</span></label>
       <div class="small row" style="gap:10px;margin-top:6px;flex-wrap:wrap">
@@ -1211,6 +1282,7 @@ async function bandwidthView() {
         <label>↓ <input type="number" id="bw-downlink" min="1" step="1" value="${settings.downlinkKbit ? Math.round(settings.downlinkKbit / 1000) : ''}" placeholder="200" style="width:4.5em"></label>
         <label>↑ <input type="number" id="bw-uplink" min="1" step="1" value="${settings.uplinkKbit ? Math.round(settings.uplinkKbit / 1000) : ''}" placeholder="20" style="width:4.5em"></label>
       </div>
+      <div class="hint small" style="margin-top:6px;color:var(--muted)">When on, every device is managed at P3 — set a priority or cap only where you want to change it.</div>
     </div>
     <div id="bw-cards"></div>`;
 
@@ -1228,6 +1300,7 @@ async function bandwidthView() {
   };
 
   renderCards();
+  lastOrderAt = 0; // let the first live sample sort by recency immediately, then hold for a minute
 
   // Live usage from the router's NAT table; refresh enrollment status every ~10s so dots stay honest.
   clearInterval(liveTimer);
@@ -1237,7 +1310,11 @@ async function bandwidthView() {
     try {
       const data = await api('/api/bandwidth/live');
       liveOk = !!data.available;
-      if (liveOk) liveByKey = new Map((data.devices || []).map((d) => [d.key, { down: d.downBitsPerSec, up: d.upBitsPerSec, conns: d.conns, ip: d.ip }]));
+      if (liveOk) {
+        liveByKey = new Map((data.devices || []).map((d) => [d.key, { down: d.downBitsPerSec, up: d.upBitsPerSec, conns: d.conns, ip: d.ip }]));
+        const now = Date.now();
+        for (const [key, r] of liveByKey) if (r.down + r.up > THRESH) lastRate.set(key, { down: r.down, up: r.up, at: now });
+      }
     } catch { /* keep last numbers */ }
     if (tick++ % 4 === 0) {
       try {
@@ -1250,7 +1327,10 @@ async function bandwidthView() {
         }
       } catch { /* ignore */ }
     }
-    if (shownKeys().join(',') !== lastShown && !editing()) renderCards();
+    // Re-sort the rows only when the set of devices changes, or once a minute —
+    // otherwise just update the numbers in place so positions don't jump around.
+    const reorder = memberSig() !== lastMembers || Date.now() - lastOrderAt > 60000;
+    if (reorder && !editing()) renderCards();
     else updateNumbers();
   };
   await poll();

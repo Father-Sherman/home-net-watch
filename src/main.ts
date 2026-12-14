@@ -14,7 +14,7 @@ import { decide } from './blocking';
 import { BlockList } from './lists';
 import { UptimeWatch, systemEnv } from './uptime';
 import { LimitWatch } from './timeLimits';
-import { StudyWatch } from './studyGate';
+import { StudyWatch, StudyLockWatch, DEFAULT_STUDY_LOCK } from './studyGate';
 import { ShaperController, enrollmentStatus } from './shaper';
 import { BandwidthMonitor } from './bandwidth';
 
@@ -54,6 +54,11 @@ const studyWatch = new StudyWatch({
   studyGates: () => blockSettings.studyGate ?? {},
   studyHits: (from) => store.studyHits(from),
 });
+// Household "study lock": one device's scripture study brings a group of devices online.
+const studyLockWatch = new StudyLockWatch({
+  studyLock: () => blockSettings.studyLock ?? DEFAULT_STUDY_LOCK,
+  studyHits: (from) => store.studyHits(from),
+});
 
 // Bandwidth shaping: the controller keeps the privileged helper's config file in
 // step with the saved settings and current device addresses. Linux (the Pi) only.
@@ -74,6 +79,8 @@ const shaper = config.shaper.available
       },
       // Never redirect the admin PC(s) exempt from blocking.
       skip: () => blockSettings.exempt,
+      // Auto-manage: when control is on, steer every device the Pi can see, at P3 by default.
+      candidates: () => store.steerableKeys(),
     })
   : null;
 function syncShaper() {
@@ -83,6 +90,7 @@ function syncShaper() {
 function shaperStatus() {
   return enrollmentStatus(store.shaperSettings(), {
     skip: blockSettings.exempt,
+    candidates: store.steerableKeys(),
     describe: (key) => {
       const d = store.device(key);
       return { mac: d?.mac ?? null, present: !!(d?.mac && devices.currentIp(d.mac)) };
@@ -96,10 +104,11 @@ function reloadBlocking() {
   store.flush();
   limitWatch.refresh();
   studyWatch.refresh();
+  studyLockWatch.refresh();
   syncShaper();
 }
 reloadBlocking();
-setInterval(() => { store.flush(); limitWatch.refresh(); studyWatch.refresh(); }, 60_000);
+setInterval(() => { store.flush(); limitWatch.refresh(); studyWatch.refresh(); studyLockWatch.refresh(); }, 60_000);
 // Record of times the Pi was off, unplugged, or Home Net Watch was stopped (shown on the dashboard).
 const uptime = new UptimeWatch(store, systemEnv());
 const info: ServerInfo = { dnsListening: false, dnsError: null, upstreams: config.upstreams, startedAt: Date.now(), platform: process.platform, uptime,
@@ -117,12 +126,13 @@ try {
         const l = limitWatch.blocks(domain, device);
         return l && (l.device !== null || !blockSettings.exempt.includes(device)) ? l : null; // "each device" skips the skip list
       },
-      (domain, device) => studyWatch.blocks(domain, device)),
+      (domain, device) => studyWatch.blocks(domain, device),
+      (domain, device) => studyLockWatch.blocks(domain, device)),
     // Sites under a time limit or study gate: devices may remember the answer for only LIMIT_TTL
     // seconds (see ProxyOptions.maxTtl), so a limit or an earned study gate takes effect quickly.
     maxTtl: (name, clientIp) => {
       const key = devices.resolve(clientIp).key;
-      return limitWatch.watches(name, key, blockSettings.exempt) || studyWatch.watches(name, key) ? LIMIT_TTL : null;
+      return limitWatch.watches(name, key, blockSettings.exempt) || studyWatch.watches(name, key) || studyLockWatch.watches(key) ? LIMIT_TTL : null;
     },
     onLookup: (e) => {
       const c = classify(e.name);
@@ -133,7 +143,7 @@ try {
       // Hidden search-result pictures are routine too (every image search triggers them).
       // Sites outside an "Approved sites only" list are quiet too: apps try dozens of them on their own.
       // They're listed on the device's page instead, with an Allow button.
-      const quiet = e.outcome === 'blocked' && (e.list === 'ads' || e.list === 'bypass' || e.list === 'search-pictures' || e.list === 'not-approved' || e.list === 'time-limit' || e.list === 'study-gate');
+      const quiet = e.outcome === 'blocked' && (e.list === 'ads' || e.list === 'bypass' || e.list === 'search-pictures' || e.list === 'not-approved' || e.list === 'time-limit' || e.list === 'study-gate' || e.list === 'study-lock');
       store.enqueue({ ts: e.ts, ip: e.clientIp, device: who.key, mac: who.mac, domain: c.domain, site: c.site, app: c.app, background: c.background || quiet, qtype: e.qtype, rcode: e.rcode, blocked: e.outcome === 'blocked', safesearch: e.outcome === 'safesearch', list: e.outcome === 'blocked' ? e.list ?? null : null });
     },
     onError: (err) => console.error('[dns]', err.message),

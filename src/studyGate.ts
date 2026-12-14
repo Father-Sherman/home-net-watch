@@ -46,11 +46,66 @@ const matches = (domain: string, suffix: string) => domain === suffix || domain.
 export const isStudySite = (domain: string): boolean => STUDY_SITES.some((s) => matches(domain, s));
 export const isGatedByStudy = (domain: string): boolean => GATED_SUFFIXES.some((s) => matches(domain, s));
 
+/**
+ * A household "study lock": until ONE device (the `source`, e.g. the phone) has done `minutes` of
+ * real scripture study today, every device in `devices` is held offline — only the church's own
+ * sites load, so study is still possible, and nothing else does. The source device is normally also
+ * one of the locked devices. This is stricter than a per-device {@link StudyGate} (which only holds
+ * YouTube back): the whole internet is blocked on the listed devices until the study is earned.
+ */
+export interface StudyLock {
+  on: boolean;
+  /** Study minutes the source device must earn before the locked devices come online. */
+  minutes: number;
+  /** Device key whose scripture study unlocks the group (null = nothing is locked). */
+  source: string | null;
+  /** Device keys held offline (church sites excepted) until the source earns its study. */
+  devices: string[];
+}
+
+export const DEFAULT_STUDY_LOCK: StudyLock = { on: false, minutes: DEFAULT_STUDY_MINUTES, source: null, devices: [] };
+
+/**
+ * Any host under the church's registrable domains. These stay reachable even on a locked device, so
+ * the Gospel Library app / site can sign in, load and play content — i.e. so study can actually
+ * happen and lift the lock. (Only the narrower {@link STUDY_SITES} content hosts earn study time.)
+ */
+export const isChurchHost = (domain: string): boolean => STUDY_SITE_ROOTS.some((r) => matches(domain, r));
+
 export interface StudyGateSource {
   /** Per-device study gates (from the blocking settings). */
   studyGates(): Record<string, StudyGate>;
   /** Times of today's foreground study-site lookups, per device, from `from` (ms). */
   studyHits(from: number): Map<string, number[]>;
+}
+
+export interface StudyLockSource {
+  /** The household study lock (from the blocking settings). */
+  studyLock(): StudyLock;
+  /** Times of today's foreground study-site lookups, per device, from `from` (ms). */
+  studyHits(from: number): Map<string, number[]>;
+}
+
+export interface StudyLockStatus {
+  /** Whether the lock is actually in force (on, with a source and at least one locked device). */
+  on: boolean;
+  source: string | null;
+  required: number;
+  studied: number;
+  /** Has the source earned its study today (so the locked devices are online)? */
+  earned: boolean;
+  devices: string[];
+}
+
+/** How much the source device has studied today and whether the locked devices are online yet. */
+export function studyLockStatus(src: StudyLockSource, now = new Date()): StudyLockStatus {
+  const lock = src.studyLock();
+  const required = lock.minutes > 0 ? lock.minutes : DEFAULT_STUDY_MINUTES;
+  const on = lock.on && !!lock.source && lock.devices.length > 0;
+  if (!on) return { on: false, source: lock.source, required, studied: 0, earned: false, devices: lock.devices };
+  const from = new Date(now).setHours(0, 0, 0, 0);
+  const studied = usedMinutes(src.studyHits(from).get(lock.source!) ?? []);
+  return { on: true, source: lock.source, required, studied, earned: studied >= required, devices: lock.devices };
 }
 
 export interface StudyStatus { device: string; required: number; studied: number; earned: boolean }
@@ -101,5 +156,45 @@ export class StudyWatch {
     if (!this.gateOn.has(device) || !isGatedByStudy(domain)) return false;
     if (localDate(now) !== this.date) return true; // a new day starts locked: study again before YouTube
     return !this.earned.has(device);
+  }
+}
+
+/**
+ * Kept in memory by the DNS server: the household study lock. Refreshed every minute and whenever
+ * settings change. `blocks()` runs for every lookup from a locked device, so it only does in-memory
+ * checks. Fails open: on any error it keeps the last known state, and an unset/empty lock blocks
+ * nothing — so a misconfigured lock never strands a device offline.
+ */
+export class StudyLockWatch {
+  private on = false;
+  private earned = false;
+  private devices = new Set<string>();
+  private date = '';
+
+  constructor(private readonly src: StudyLockSource) {}
+
+  refresh(now = new Date()): void {
+    try {
+      const s = studyLockStatus(this.src, now);
+      this.on = s.on;
+      this.earned = s.earned;
+      this.devices = new Set(s.devices);
+      this.date = localDate(now);
+    } catch (e) {
+      console.error('[study-lock]', (e as Error).message); // keep the last known state rather than stopping DNS
+    }
+  }
+
+  /** Is this device under the lock, so its answers shouldn't be cached long (unlock takes effect fast)? */
+  watches(device: string): boolean {
+    return this.on && this.devices.has(device);
+  }
+
+  /** Should this lookup be blocked because the device is locked until the source studies? */
+  blocks(domain: string, device: string, now = new Date()): boolean {
+    if (!this.on || !this.devices.has(device)) return false;
+    if (isChurchHost(domain)) return false; // always let church/study sites through, so study can happen
+    if (localDate(now) !== this.date) return true; // a new day starts locked until study is done again
+    return !this.earned;
   }
 }

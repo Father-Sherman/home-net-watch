@@ -76,7 +76,23 @@ h2 { font-size: 17px; margin: 28px 0 10px; }
 .card .name { font-weight: 600; font-size: 16px; }
 .card .name.unnamed { color: var(--muted); font-style: italic; font-weight: 500; }
 .card .meta { color: var(--muted); font-size: 13px; }
-.card .actions { display: flex; gap: 8px; margin-top: auto; }
+.card .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: auto; padding-top: 4px; }
+/* One cohesive row of action buttons: a clear primary, a soft-danger, and quiet secondary actions. */
+.card .actions > .btn,
+.card .actions > button {
+  font-size: 13px; font-weight: 500; line-height: 1; white-space: nowrap;
+  padding: 7px 12px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--bg); color: var(--text); transition: background .12s, border-color .12s, color .12s;
+}
+.card .actions > .btn { background: var(--accent-soft); border-color: transparent; color: var(--accent); } /* See activity = primary */
+.card .actions > .btn:hover { background: var(--accent); color: #fff; }
+.card .actions > button:hover { border-color: var(--accent); color: var(--accent); }
+.card .actions > button.danger { background: var(--bad-soft); border-color: transparent; color: var(--bad); }
+.card .actions > button.danger:hover { background: var(--bad); border-color: transparent; color: #fff; }
+.card .actions > button.primary { background: var(--good, var(--accent)); border-color: transparent; color: #fff; }
+.card .actions > button.primary:hover { filter: brightness(1.05); }
+.card .actions > button.link { background: none; border-color: transparent; color: var(--muted); padding: 7px 8px; } /* Hide = quiet */
+.card .actions > button.link:hover { color: var(--accent); background: none; }
 
 .chips { display: flex; gap: 6px; flex-wrap: wrap; }
 .chip { font-size: 12.5px; padding: 2px 9px; border-radius: 99px; background: var(--bg); border: 1px solid var(--line); white-space: nowrap; }
@@ -231,6 +247,11 @@ main.login .error { color: var(--bad); margin: 0; }
 .study-panel.done { border-color: var(--good); }
 .study-panel .limit-row.earned .limit-bar > div { background: var(--good); }
 .study-panel .limit-row.earned .small { color: var(--good); }
+
+/* "Blocked websites" dropdown: keep explicit site names tucked away until opened */
+.rule-sites > summary { cursor: pointer; color: var(--muted); font-weight: 500; padding: 8px 6px; list-style-position: inside; user-select: none; }
+.rule-sites > summary:hover { color: var(--accent); }
+.rule-sites[open] > summary { color: var(--text); }
 
 /* Anything marked hidden stays hidden, even with a layout class like .row */
 [hidden] { display: none !important; }

@@ -118,23 +118,36 @@ export interface ShaperConfig {
 export interface DeviceAddr { ip: string | null; mac: string | null }
 export type ResolveDevice = (key: string) => DeviceAddr | null;
 
+/** A device with no override is managed at this default: default priority, no cap. */
+export const DEFAULT_DEVICE_SETTING: ShaperDeviceSetting = { downKbit: null, upKbit: null, priority: DEFAULT_PRIORITY, suspended: false };
+
 /**
- * Build the helper's config from the settings. A device is only included if it is
- * currently reachable with a valid IP and MAC (so we never redirect a stale or
- * unknown address) and is not on the skip list (e.g. the admin PC). The config is
- * marked enabled only when at least one device will actually be steered.
+ * The set of device keys to consider steering: when bandwidth control is on, every
+ * device the Pi can see (the auto-manage candidates), plus any with a saved override
+ * (e.g. a suspend, which must bite even while control is off).
+ */
+function keysToConsider(settings: ShaperSettings, candidates?: Iterable<string>): Set<string> {
+  const keys = new Set<string>(Object.keys(settings.devices));
+  if (settings.enabled) for (const k of candidates ?? []) keys.add(k);
+  return keys;
+}
+
+/**
+ * Build the helper's config from the settings. With bandwidth control on, EVERY device
+ * the Pi can currently see is steered (auto-managed) at its override priority/caps or the
+ * P3 default; with it off, only a suspended device is steered (to cut it off). A device is
+ * only included if it is currently reachable with a valid IP and MAC (so we never redirect
+ * a stale or unknown address) and is not on the skip list (e.g. the admin PC).
  */
 export function buildShaperConfig(
   settings: ShaperSettings,
-  opts: { iface: string; resolve: ResolveDevice; skip?: Iterable<string> },
+  opts: { iface: string; resolve: ResolveDevice; skip?: Iterable<string>; candidates?: Iterable<string> },
 ): ShaperConfig {
   const skip = new Set(opts.skip ?? []);
   const devices: ShaperConfigDevice[] = [];
-  for (const [key, s] of Object.entries(settings.devices)) {
-    // Being in the list means enrolled: when bandwidth control is on, the device is
-    // steered through the Pi so it can be measured, capped and placed in the priority
-    // order (priority only arbitrates among devices that flow through the Pi). A
-    // suspended device is steered (and cut off) even when bandwidth control is off.
+  for (const key of keysToConsider(settings, opts.candidates)) {
+    const s = settings.devices[key] ?? DEFAULT_DEVICE_SETTING;
+    // A suspended device is steered (and cut off) even when bandwidth control is off.
     const active = s.suspended || settings.enabled;
     if (!active) continue;
     if (skip.has(key)) continue;
@@ -199,11 +212,17 @@ export type DescribeDevice = (key: string) => DeviceInfo;
  */
 export function enrollmentStatus(
   settings: ShaperSettings,
-  opts: { describe: DescribeDevice; skip?: Iterable<string> },
+  opts: { describe: DescribeDevice; skip?: Iterable<string>; candidates?: Iterable<string> },
 ): EnrollStatus[] {
   const skip = new Set(opts.skip ?? []);
+  // Report on every auto-manage candidate too (not just overrides), so the dashboard can
+  // show each device's real state. Candidates are considered even while control is off
+  // (they'll read 'disabled'), so the UI always has a status for them.
+  const keys = new Set<string>(Object.keys(settings.devices));
+  for (const k of opts.candidates ?? []) keys.add(k);
   const out: EnrollStatus[] = [];
-  for (const [key, s] of Object.entries(settings.devices)) {
+  for (const key of keys) {
+    const s = settings.devices[key] ?? DEFAULT_DEVICE_SETTING;
     const active = s.suspended || settings.enabled;
     const info = opts.describe(key);
     let state: SteerState;
@@ -289,12 +308,13 @@ export class ShaperController {
       statsFile: string;
       resolve: ResolveDevice;
       skip: () => Iterable<string>;
+      candidates: () => Iterable<string>;
     },
   ) {}
 
   /** Regenerate the config file; writes only when it actually changed. */
   sync(settings: ShaperSettings): ShaperConfig {
-    const config = buildShaperConfig(settings, { iface: this.opts.iface, resolve: this.opts.resolve, skip: this.opts.skip() });
+    const config = buildShaperConfig(settings, { iface: this.opts.iface, resolve: this.opts.resolve, skip: this.opts.skip(), candidates: this.opts.candidates() });
     if (!this.lastWritten || !configsEqual(this.lastWritten, config)) {
       try {
         writeAtomic(this.opts.configFile, JSON.stringify(config, null, 2));

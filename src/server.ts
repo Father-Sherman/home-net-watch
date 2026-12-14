@@ -9,9 +9,9 @@ import { approvalName, approvedAllows, cleanSite, STARTER_SITES, type BlockRule 
 import { APPS } from './domains';
 import { Auth } from './auth';
 import { limitKey, limitStatus, localDate, usedMinutes, type TimeLimit } from './timeLimits';
-import { DEFAULT_STUDY_MINUTES, type StudyGate } from './studyGate';
+import { DEFAULT_STUDY_MINUTES, DEFAULT_STUDY_LOCK, studyLockStatus, type StudyGate, type StudyLock } from './studyGate';
 import { cleanIp, isLocalAddress } from './dnsProxy';
-import { sanitizeDeviceSetting, sanitizeSettings, statsAreFresh, type ShaperSettings, type ShaperStats, type EnrollStatus } from './shaper';
+import { sanitizeDeviceSetting, sanitizeSettings, statsAreFresh, isDefaultSetting, type ShaperSettings, type ShaperStats, type EnrollStatus } from './shaper';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const TYPES: Record<string, string> = {
@@ -265,10 +265,11 @@ export function createHandler(
               priority: 'priority' in b ? b.priority : prev.priority,
               suspended: 'suspended' in b ? b.suspended : prev.suspended,
             });
-            // Keep the device enrolled once added, even at defaults (priority 3, no
-            // cap): it is still measured and sits in the priority order. The Remove
-            // button (enrolled:false) is the only thing that un-enrolls it.
-            devices[key] = merged;
+            // Every device is auto-managed at the P3 default when control is on, so we
+            // only store an entry when it actually overrides something (a non-default
+            // priority, a cap, or a suspend). A device back at defaults is pruned.
+            if (isDefaultSetting(merged)) delete devices[key];
+            else devices[key] = merged;
           }
           const next = sanitizeSettings({ ...cur, devices });
           shaper.save(next);
@@ -385,6 +386,7 @@ export function createHandler(
             strictSearch: typeof b.strictSearch === 'boolean' ? b.strictSearch : cur.strictSearch,
             approved: cur.approved, // changed per device, through /api/devices/:key/approved
             studyGate: cur.studyGate, // changed per device, through /api/devices/:key/study
+            studyLock: cur.studyLock, // changed through /api/studylock
             lists: Array.isArray(b.lists)
               ? b.lists.filter((id: unknown) => typeof id === 'string' && (lists?.status() ?? []).some((l) => l.id === id))
               : cur.lists,
@@ -392,6 +394,25 @@ export function createHandler(
           store.setBlockSettings(next);
           onBlockingChanged();
           return send(res, 200, { settings: next });
+        }
+        // ----- household study lock: one device's scripture study brings a group of devices online -----
+        if (p === '/api/studylock' && req.method === 'GET') {
+          return send(res, 200, studyLockInfo(store));
+        }
+        if (p === '/api/studylock' && req.method === 'PUT') {
+          const b = await readJson(req);
+          const settings = store.blockSettings();
+          const cur = settings.studyLock ?? DEFAULT_STUDY_LOCK;
+          const knownKey = (k: unknown): k is string => typeof k === 'string' && !!store.device(k);
+          const next: StudyLock = {
+            on: typeof b.on === 'boolean' ? b.on : cur.on,
+            minutes: Number.isFinite(b.minutes) ? Math.max(1, Math.min(600, Math.round(b.minutes))) : cur.minutes,
+            source: b.source === null ? null : knownKey(b.source) ? b.source : cur.source,
+            devices: Array.isArray(b.devices) ? [...new Set<string>((b.devices as unknown[]).filter(knownKey))].slice(0, 200) : cur.devices,
+          };
+          store.setBlockSettings({ ...settings, studyLock: next });
+          onBlockingChanged();
+          return send(res, 200, studyLockInfo(store));
         }
         if (p === '/api/blocking/lists/refresh' && req.method === 'POST') {
           if (!lists) return send(res, 404, { error: 'not available' });
@@ -591,6 +612,13 @@ function deviceStudy(store: Store, key: string) {
   const from = new Date().setHours(0, 0, 0, 0);
   const studied = usedMinutes(store.studyHits(from).get(key) ?? []);
   return { on: g.on, minutes: required, studied, required, earned: studied >= required };
+}
+
+/** The household study lock and today's live status (the source's study minutes, locked or not). */
+function studyLockInfo(store: Store) {
+  const lock = store.blockSettings().studyLock ?? DEFAULT_STUDY_LOCK;
+  const status = studyLockStatus({ studyLock: () => lock, studyHits: (from) => store.studyHits(from) });
+  return { lock, status };
 }
 
 /** Today's time limits that apply to one device, with minutes used so far (shown on the device's page). */

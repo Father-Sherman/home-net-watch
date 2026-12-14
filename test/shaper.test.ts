@@ -134,6 +134,37 @@ describe('buildShaperConfig', () => {
   });
 });
 
+describe('buildShaperConfig auto-manage (candidates)', () => {
+  const MAC2 = '00:11:22:33:44:55';
+  const resolveBoth = (key: string) =>
+    key === MAC ? { ip: '192.168.0.110', mac: MAC } : key === MAC2 ? { ip: '192.168.0.111', mac: MAC2 } : null;
+
+  it('steers a candidate with no saved override at the P3 default when control is on', () => {
+    const s = sanitizeSettings({ enabled: true, devices: {} }); // nothing enrolled explicitly
+    const c = buildShaperConfig(s, { iface: 'eth0', resolve: resolveBoth, candidates: [MAC2] });
+    expect(c.enabled).toBe(true);
+    expect(c.devices).toEqual([
+      { key: MAC2, ip: '192.168.0.111', mac: MAC2, downKbit: null, upKbit: null, priority: DEFAULT_PRIORITY, suspended: false },
+    ]);
+  });
+
+  it('applies a saved override on top of the auto-managed set', () => {
+    const s = sanitizeSettings({ enabled: true, devices: { [MAC]: { priority: 1 } as never } });
+    const c = buildShaperConfig(s, { iface: 'eth0', resolve: resolveBoth, candidates: [MAC, MAC2] });
+    const prio = Object.fromEntries(c.devices.map((d) => [d.key, d.priority]));
+    expect(prio[MAC]).toBe(1);                 // override honoured
+    expect(prio[MAC2]).toBe(DEFAULT_PRIORITY); // default for the rest
+  });
+
+  it('does not steer candidates while control is off (only suspended overrides)', () => {
+    const s = sanitizeSettings({ enabled: false, devices: {} });
+    expect(buildShaperConfig(s, { iface: 'eth0', resolve: resolveBoth, candidates: [MAC, MAC2] }).devices).toEqual([]);
+    const sus = sanitizeSettings({ enabled: false, devices: { [MAC]: { suspended: true } as never } });
+    const c = buildShaperConfig(sus, { iface: 'eth0', resolve: resolveBoth, candidates: [MAC, MAC2] });
+    expect(c.devices.map((d) => d.key)).toEqual([MAC]); // the suspended one, nobody else
+  });
+});
+
 describe('enrollmentStatus', () => {
   const RANDOM_MAC = MAC;                       // e6:.. has the locally-administered bit set
   const FIXED_MAC = '00:11:22:33:44:55';        // a real hardware address
@@ -170,6 +201,13 @@ describe('enrollmentStatus', () => {
     const s = sanitizeSettings({ enabled: false, devices: { [MAC]: { suspended: true } as never } });
     const st = enrollmentStatus(s, { describe: present(RANDOM_MAC) });
     expect(st[0].state).toBe('steered');
+  });
+
+  it('reports an auto-managed candidate with no override as steered at P3', () => {
+    const s = sanitizeSettings({ enabled: true, devices: {} });
+    const st = enrollmentStatus(s, { describe: () => ({ mac: FIXED_MAC, present: true }), candidates: [FIXED_MAC] });
+    expect(st).toHaveLength(1);
+    expect(st[0]).toMatchObject({ key: FIXED_MAC, state: 'steered', priority: DEFAULT_PRIORITY });
   });
 
   it('marks a fixed hardware address as not randomized', () => {

@@ -68,6 +68,19 @@ describe('decide', () => {
     expect(decide('www.churchofjesuschrist.org', 'kid', [], s, new Date(), () => null, () => null, studyBlocks))
       .toEqual({ action: 'forward' });
   });
+  it('study lock: blocks everything on a locked device, but study sites pass and it stops at the lock', () => {
+    const lockBlocks = (domain: string) => !domain.endsWith('churchofjesuschrist.org');
+    // A locked device: any non-church site is held with the study-lock reason...
+    expect(decide('www.google.com', 'kid', [], s, new Date(), () => null, () => null, () => false, lockBlocks))
+      .toEqual({ action: 'block', reason: 'study-lock', list: 'study-lock' });
+    // ...even one that a normal block rule would otherwise catch (the lock is the reason shown).
+    const rules = [rule({ id: 7 })]; // the default rule blocks the TikTok app
+    expect(decide('www.tiktok.com', 'kid', rules, s, new Date(), () => null, () => null, () => false, lockBlocks))
+      .toEqual({ action: 'block', reason: 'study-lock', list: 'study-lock' });
+    // Church/study sites stay reachable so the lock can be lifted.
+    expect(decide('www.churchofjesuschrist.org', 'kid', [], s, new Date(), () => null, () => null, () => false, lockBlocks))
+      .toEqual({ action: 'forward' });
+  });
   it('rewrites search engines to SafeSearch unless the device is exempt', () => {
     const on = { ...s, safeSearch: true, exempt: ['parent'] };
     expect(decide('www.google.com', 'kid', [], on)).toEqual({ action: 'rewrite', target: 'forcesafesearch.google.com' });

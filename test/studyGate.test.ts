@@ -1,10 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import {
   isStudySite, isGatedByStudy, studyStatus, StudyWatch, DEFAULT_STUDY_MINUTES,
-  type StudyGate, type StudyGateSource,
+  isChurchHost, studyLockStatus, StudyLockWatch, DEFAULT_STUDY_LOCK,
+  type StudyGate, type StudyGateSource, type StudyLock, type StudyLockSource,
 } from '../src/studyGate';
 
 const DEV = 'aa:bb:cc:dd:ee:ff';
+const PHONE = '24:f4:0a:7a:99:37';
+const PC = '98:48:27:c3:07:6e';
 
 /** A minute's worth of lookups starting at `base`, one every 30s (a busy stretch). */
 function minutes(base: number, n: number): number[] {
@@ -119,5 +122,116 @@ describe('StudyWatch.blocks', () => {
     expect(w.watches('www.youtube.com', DEV)).toBe(true);
     expect(w.watches('www.churchofjesuschrist.org', DEV)).toBe(false);
     expect(w.watches('www.youtube.com', 'other-device')).toBe(false);
+  });
+});
+
+function lockSource(lock: StudyLock, hits: Record<string, number[]>): StudyLockSource {
+  return { studyLock: () => lock, studyHits: () => new Map(Object.entries(hits)) };
+}
+
+describe('isChurchHost (reachable even while locked, so study can happen)', () => {
+  it('matches the whole church domain family, not just the study-content hosts', () => {
+    expect(isChurchHost('www.churchofjesuschrist.org')).toBe(true);
+    expect(isChurchHost('id.churchofjesuschrist.org')).toBe(true); // sign-in host: allowed through so you can log in to study
+    expect(isChurchHost('media2.ldscdn.org')).toBe(true);
+    expect(isChurchHost('secure-cdn.lds.org')).toBe(true);
+    expect(isChurchHost('www.youtube.com')).toBe(false);
+    expect(isChurchHost('www.google.com')).toBe(false);
+  });
+});
+
+describe('studyLockStatus', () => {
+  const now = new Date('2026-12-14T15:00:00');
+  const todayStart = new Date(now).setHours(0, 0, 0, 0);
+
+  it('is not "on" without a source and at least one locked device', () => {
+    expect(studyLockStatus(lockSource({ on: true, minutes: 30, source: null, devices: [PC] }, {}), now).on).toBe(false);
+    expect(studyLockStatus(lockSource({ on: true, minutes: 30, source: PHONE, devices: [] }, {}), now).on).toBe(false);
+    expect(studyLockStatus(lockSource({ on: false, minutes: 30, source: PHONE, devices: [PC] }, {}), now).on).toBe(false);
+  });
+
+  it('counts the SOURCE device\'s study, not a locked device\'s', () => {
+    // Phone (source) studied plenty; PC (locked) studied nothing — the group is earned.
+    const s = studyLockStatus(lockSource({ on: true, minutes: 30, source: PHONE, devices: [PC, PHONE] },
+      { [PHONE]: minutes(todayStart + 3_600_000, 35) }), now);
+    expect(s.on).toBe(true);
+    expect(s.studied).toBeGreaterThanOrEqual(30);
+    expect(s.earned).toBe(true);
+  });
+
+  it('is not earned when the source has not studied enough', () => {
+    const s = studyLockStatus(lockSource({ on: true, minutes: 30, source: PHONE, devices: [PC, PHONE] },
+      { [PHONE]: minutes(todayStart, 5), [PC]: minutes(todayStart, 99) }), now);
+    expect(s.earned).toBe(false); // PC's own study does not count
+  });
+});
+
+describe('StudyLockWatch.blocks (household lock)', () => {
+  const now = new Date('2026-12-14T15:00:00');
+  const todayStart = new Date(now).setHours(0, 0, 0, 0);
+  const lockOf = (hits: Record<string, number[]>, on = true) =>
+    new StudyLockWatch(lockSource({ on, minutes: 30, source: PHONE, devices: [PC, PHONE] }, hits));
+
+  it('blocks all non-church sites on a locked device until the source studies', () => {
+    const w = lockOf({ [PHONE]: minutes(todayStart, 5) });
+    w.refresh(now);
+    expect(w.blocks('www.google.com', PC, now)).toBe(true);
+    expect(w.blocks('www.youtube.com', PC, now)).toBe(true);
+    expect(w.blocks('api.weather.com', PHONE, now)).toBe(true); // the source device is locked too
+  });
+
+  it('always lets church sites through, so study can happen and lift the lock (no deadlock)', () => {
+    const w = lockOf({}); // nobody has studied at all
+    w.refresh(now);
+    expect(w.blocks('www.churchofjesuschrist.org', PHONE, now)).toBe(false);
+    expect(w.blocks('id.churchofjesuschrist.org', PHONE, now)).toBe(false);
+    expect(w.blocks('media2.ldscdn.org', PC, now)).toBe(false);
+  });
+
+  it('brings the whole group online once the source (phone) earns its study', () => {
+    const w = lockOf({ [PHONE]: minutes(todayStart + 3_600_000, 35) });
+    w.refresh(now);
+    expect(w.blocks('www.google.com', PC, now)).toBe(false); // PC online because the PHONE studied
+    expect(w.blocks('www.youtube.com', PHONE, now)).toBe(false);
+  });
+
+  it('never touches a device that is not in the locked list (fails open)', () => {
+    const w = lockOf({});
+    w.refresh(now);
+    expect(w.blocks('www.google.com', 'some-other-device', now)).toBe(false);
+  });
+
+  it('does nothing when the lock is off', () => {
+    const w = lockOf({}, false);
+    w.refresh(now);
+    expect(w.blocks('www.google.com', PC, now)).toBe(false);
+  });
+
+  it('does nothing when misconfigured (no source), so it can never strand a device', () => {
+    const w = new StudyLockWatch(lockSource({ on: true, minutes: 30, source: null, devices: [PC] }, {}));
+    w.refresh(now);
+    expect(w.blocks('www.google.com', PC, now)).toBe(false);
+  });
+
+  it('re-locks on a new day even before the next refresh', () => {
+    const w = lockOf({ [PHONE]: minutes(todayStart + 3_600_000, 35) });
+    w.refresh(now); // earned today
+    const tomorrow = new Date('2026-12-15T06:00:00');
+    expect(w.blocks('www.google.com', PC, tomorrow)).toBe(true);
+    expect(w.blocks('www.churchofjesuschrist.org', PC, tomorrow)).toBe(false); // but study still reachable
+  });
+
+  it('shortens the cache only for locked devices (so an unlock takes effect fast)', () => {
+    const w = lockOf({ [PHONE]: minutes(todayStart, 5) });
+    w.refresh(now);
+    expect(w.watches(PC)).toBe(true);
+    expect(w.watches(PHONE)).toBe(true);
+    expect(w.watches('some-other-device')).toBe(false);
+  });
+
+  it('has sane defaults', () => {
+    expect(DEFAULT_STUDY_LOCK.on).toBe(false);
+    expect(DEFAULT_STUDY_LOCK.source).toBe(null);
+    expect(DEFAULT_STUDY_LOCK.devices).toEqual([]);
   });
 });
