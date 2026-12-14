@@ -95,8 +95,21 @@ export function appOf(domain: string): AppDef | null {
   return APPS.find((a) => a.suffixes.some((s) => matches(domain, s))) ?? null;
 }
 
+/**
+ * Hosts that belong to an app but still run on their own - thumbnail prefetch,
+ * notification and account sync - so they fire all night even when nobody is using
+ * the app. They are treated as background so they never count toward a daily time
+ * limit. Real use still counts: page loads (youtube.com) and video playback
+ * (googlevideo.com) are not on this list.
+ */
+export const APP_BACKGROUND_SUFFIXES = [
+  'ytimg.com',               // YouTube thumbnails (images, like search-result pictures)
+  'youtubei.googleapis.com', // YouTube app API: sync, notifications, feed prefetch
+];
+
 export function isBackground(domain: string): boolean {
   if (!domain.includes('.')) return true;
+  if (APP_BACKGROUND_SUFFIXES.some((s) => matches(domain, s))) return true;
   if (appOf(domain)) return false;
   return BACKGROUND_SUFFIXES.some((s) => matches(domain, s));
 }
