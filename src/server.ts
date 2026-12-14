@@ -115,6 +115,13 @@ export interface ShaperHooks {
   stats(): ShaperStats | null;
 }
 
+export interface BandwidthLiveDevice { key: string; ip: string; downBitsPerSec: number; upBitsPerSec: number; conns: number }
+export interface BandwidthHooks {
+  available: boolean;
+  /** Live per-device internet rate from the router's NAT table, keyed by device key. */
+  live(): Promise<{ ts: number; devices: BandwidthLiveDevice[] }>;
+}
+
 /**
  * Who may use a listener:
  * - "local": the machine itself (http://localhost), no password. Used on the PC, and on the Pi by its own scripts.
@@ -146,6 +153,7 @@ export function createHandler(
   lists?: ListHooks,
   access: Access = LOCAL_ACCESS,
   shaper?: ShaperHooks,
+  bandwidth?: BandwidthHooks,
 ): http.RequestListener {
   const scheme = access.mode === 'lan' ? 'https' : 'http';
   const originOk = (origin: string | undefined) => {
@@ -325,6 +333,16 @@ export function createHandler(
           }
         }
         // ----- bandwidth shaping -----
+        // Live per-device internet usage from the router's NAT table (every device, not just enrolled ones).
+        if (p === '/api/bandwidth/live' && req.method === 'GET') {
+          if (!bandwidth?.available) return send(res, 200, { available: false });
+          try {
+            const live = await bandwidth.live();
+            return send(res, 200, { available: true, ts: live.ts, devices: live.devices });
+          } catch {
+            return send(res, 200, { available: true, error: 'Could not read the router just now.', devices: [] });
+          }
+        }
         if (p === '/api/shaper' && req.method === 'GET') {
           if (!shaper?.available) return send(res, 200, { available: false });
           const stats = shaper.stats();
@@ -494,8 +512,9 @@ export function createWebServer(
   onBlockingChanged: () => void = () => {},
   lists?: ListHooks,
   shaper?: ShaperHooks,
+  bandwidth?: BandwidthHooks,
 ): http.Server {
-  return http.createServer(createHandler(store, info, router, onBlockingChanged, lists, LOCAL_ACCESS, shaper));
+  return http.createServer(createHandler(store, info, router, onBlockingChanged, lists, LOCAL_ACCESS, shaper, bandwidth));
 }
 
 /** The dashboard for the home network: HTTPS, password required. */

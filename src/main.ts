@@ -16,6 +16,7 @@ import { UptimeWatch, systemEnv } from './uptime';
 import { LimitWatch } from './timeLimits';
 import { StudyWatch } from './studyGate';
 import { ShaperController } from './shaper';
+import { BandwidthMonitor } from './bandwidth';
 
 const store = new Store(config.dbPath);
 const devices = new DeviceResolver((ip, mac) => {
@@ -130,12 +131,32 @@ try {
 }
 
 // Optional: read device names and Wi-Fi networks from a supported router (set in data/config.json).
-const routerSync = config.router.model === 'actiontec-c3000a' ? new RouterSync(
-  new RouterClient(config.router.base, config.router.username, () => readSecret(config.router.passwordFile)),
-  store,
-  config.router.passwordFile,
-  config.router.networks,
-) : undefined;
+const routerClient = config.router.model === 'actiontec-c3000a'
+  ? new RouterClient(config.router.base, config.router.username, () => readSecret(config.router.passwordFile))
+  : null;
+const routerSync = routerClient ? new RouterSync(routerClient, store, config.router.passwordFile, config.router.networks) : undefined;
+
+// Live per-device bandwidth, read passively from the router's NAT table (shares the router session
+// with the name sync). Only polled when the dashboard's Bandwidth page asks for it.
+const bandwidthMonitor = routerClient ? new BandwidthMonitor(() => routerClient.natBytes()) : null;
+const bandwidthHooks = bandwidthMonitor
+  ? {
+      available: true,
+      live: async () => {
+        const { ts, rates } = await bandwidthMonitor.sample();
+        const byKey = new Map<string, { key: string; ip: string; downBitsPerSec: number; upBitsPerSec: number; conns: number }>();
+        for (const [ip, r] of rates) {
+          const key = devices.resolve(ip).key;
+          const e = byKey.get(key) ?? { key, ip, downBitsPerSec: 0, upBitsPerSec: 0, conns: 0 };
+          e.downBitsPerSec += r.downBitsPerSec;
+          e.upBitsPerSec += r.upBitsPerSec;
+          e.conns += r.conns;
+          byKey.set(key, e);
+        }
+        return { ts, devices: [...byKey.values()] };
+      },
+    }
+  : undefined;
 
 const listHooks = {
   status: () => lists.map((l) => l.status()),
@@ -149,7 +170,7 @@ const shaperHooks = shaper
       stats: () => shaper.stats(),
     }
   : undefined;
-const web = createWebServer(store, info, routerSync, reloadBlocking, listHooks, shaperHooks);
+const web = createWebServer(store, info, routerSync, reloadBlocking, listHooks, shaperHooks, bandwidthHooks);
 web.on('error', (e) => {
   console.error(`Could not start the dashboard on port ${config.webPort}: ${e.message}`);
   process.exit(1);
@@ -165,7 +186,7 @@ const tlsCert = path.join(config.lan.tlsDir, 'server.crt');
 if (fs.existsSync(tlsKey) && fs.existsSync(tlsCert)) {
   const hosts = lanHosts(config.lan.extraHosts);
   const auth = new Auth(config.lan.passwordFile, config.lan.sessionsFile);
-  const handler = createHandler(store, info, routerSync, reloadBlocking, listHooks, { mode: 'lan', hosts, auth }, shaperHooks);
+  const handler = createHandler(store, info, routerSync, reloadBlocking, listHooks, { mode: 'lan', hosts, auth }, shaperHooks, bandwidthHooks);
   const lan = createLanServer({ key: fs.readFileSync(tlsKey), cert: fs.readFileSync(tlsCert) }, handler);
   lan.on('error', (e) => console.error(`Home-network dashboard: ${e.message}`));
   lan.listen(config.lan.httpsPort, '0.0.0.0', () => {

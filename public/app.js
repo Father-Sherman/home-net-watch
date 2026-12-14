@@ -1097,106 +1097,164 @@ async function bandwidthView() {
     return d ? (d.label ?? d.routerName ?? (d.ip ? `Unnamed (${d.ip})` : key)) : key;
   };
   const settings = s.settings;
-  const enrolledKeys = Object.keys(settings.devices);
-  const pickable = devices
-    .filter((d) => !enrolledKeys.includes(d.key) && d.key !== 'this-pc' && !String(d.key).startsWith('ip:') && (d.mac))
+  const THRESH = 20000; // bits/s — ignore trickle so idle devices don't flicker in and out
+  const enrolledKeys = () => Object.keys(settings.devices);
+  const manageable = (key) => { const d = devices.find((x) => x.key === key); return !!(d && d.mac) && key !== 'this-pc' && !String(key).startsWith('ip:'); };
+  let liveByKey = new Map(); // key -> { down, up, conns, ip }
+  let liveOk = false;
+  let lastShown = '';
+
+  const shownKeys = () => {
+    const set = new Set(enrolledKeys());
+    for (const [key, r] of liveByKey) if (r.down + r.up > THRESH) set.add(key);
+    return [...set].sort((a, b) => {
+      const ra = liveByKey.get(a), rb = liveByKey.get(b);
+      return ((rb ? rb.down + rb.up : 0) - (ra ? ra.down + ra.up : 0));
+    });
+  };
+  const pickableList = () => devices
+    .filter((d) => !enrolledKeys().includes(d.key) && manageable(d.key))
     .map((d) => ({ key: d.key, name: nameOf(d.key) }));
 
-  function render() {
-    const rows = enrolledKeys.length ? enrolledKeys.map((key) => {
-      const c = settings.devices[key];
+  function cardHtml(key) {
+    const r = liveByKey.get(key) || { down: 0, up: 0, ip: '' };
+    const dev = devices.find((x) => x.key === key);
+    const ip = r.ip || dev?.ip || '';
+    const c = settings.devices[key];
+    const enrolled = !!c;
+    const downScale = (c && c.downKbit) || settings.downlinkKbit || 50000;
+    const upScale = (c && c.upKbit) || settings.uplinkKbit || 50000;
+    const action = enrolled
+      ? '<button class="btn danger bw-remove">Remove</button>'
+      : (manageable(key) ? '<button class="btn bw-manage">Manage</button>' : '<span class="small" style="color:var(--muted)">not managed</span>');
+    let controls = '';
+    if (enrolled) {
       const prioOpts = [1, 2, 3, 4, 5].map((n) =>
         `<option value="${n}" ${c.priority === n ? 'selected' : ''}>${n === 1 ? '1 (highest)' : n === 5 ? '5 (lowest)' : n}</option>`).join('');
-      return `<div class="panel bw-dev" data-key="${esc(key)}" style="margin-bottom:10px">
-        <div class="row"><strong>${esc(nameOf(key))}</strong><span class="spacer"></span>
-          <button class="btn danger bw-remove">Remove</button></div>
-        <div class="bw-live small" style="margin:6px 0">
-          <div>↓ <span class="bw-down">—</span></div>${usageBar(0, c.downKbit)}
-          <div>↑ <span class="bw-up">—</span></div>${usageBar(0, c.upKbit)}
-        </div>
-        <div class="row small" style="gap:12px;flex-wrap:wrap">
-          <label>Download cap (Mbps) <input type="number" min="0.064" step="0.5" class="bw-down-cap" value="${kbitToMbps(c.downKbit)}" placeholder="none" style="width:5em"></label>
-          <label>Upload cap (Mbps) <input type="number" min="0.064" step="0.5" class="bw-up-cap" value="${kbitToMbps(c.upKbit)}" placeholder="none" style="width:5em"></label>
-          <label>Priority <select class="bw-prio">${prioOpts}</select></label>
-        </div>
+      controls = `<div class="row small" style="gap:12px;flex-wrap:wrap;margin-top:8px">
+        <label>Download cap (Mbps) <input type="number" min="0.064" step="0.5" class="bw-down-cap" value="${kbitToMbps(c.downKbit)}" placeholder="none" style="width:5em"></label>
+        <label>Upload cap (Mbps) <input type="number" min="0.064" step="0.5" class="bw-up-cap" value="${kbitToMbps(c.upKbit)}" placeholder="none" style="width:5em"></label>
+        <label>Priority <select class="bw-prio">${prioOpts}</select></label>
       </div>`;
-    }).join('') : '<p class="small">No devices added yet. Add one below to see its live usage and set a cap.</p>';
-
-    view.innerHTML = `
-      <h1>Bandwidth</h1>
-      <p class="sub">See how much each device is using, cap a device, or give one priority when the line is busy.</p>
-      <div class="notice">Added devices send their internet traffic through the Pi so it can be measured and capped.
-        If the Pi is ever turned off, those devices return to the router on their own within a few minutes — the internet still works.</div>
-      <div class="panel" style="margin:10px 0">
-        <label class="row"><input type="checkbox" id="bw-enabled" ${settings.enabled ? 'checked' : ''}>
-          <span>&nbsp;Turn on bandwidth control</span></label>
-        <div class="small" style="margin-top:6px">Your internet plan's speed (Mbps) — needed for priority to work:
-          <label style="margin-right:8px">Download <input type="number" id="bw-downlink" min="1" step="1" value="${settings.downlinkKbit ? Math.round(settings.downlinkKbit / 1000) : ''}" placeholder="e.g. 200" style="width:5em"></label>
-          <label>Upload <input type="number" id="bw-uplink" min="1" step="1" value="${settings.uplinkKbit ? Math.round(settings.uplinkKbit / 1000) : ''}" placeholder="e.g. 20" style="width:5em"></label>
-          <div class="hint" style="margin-top:4px">Priority only decides between devices added below. Add each device you want in the pecking order and set its priority — a favored device (1) takes what it needs; others (4–5) yield while it's busy and run full speed when it's idle.</div>
-        </div>
+    }
+    return `<div class="panel bw-dev" data-key="${esc(key)}" style="margin-bottom:10px">
+      <div class="row"><strong>${esc(nameOf(key))}</strong>${ip ? ` <span class="small" style="color:var(--muted)">${esc(ip)}</span>` : ''}<span class="spacer"></span>${action}</div>
+      <div class="bw-live small" style="margin:6px 0">
+        <div>↓ <span class="bw-down">${fmtRate(r.down)}</span></div>${usageBar(r.down, downScale)}
+        <div>↑ <span class="bw-up">${fmtRate(r.up)}</span></div>${usageBar(r.up, upScale)}
       </div>
-      ${rows}
-      ${pickable.length ? `<div class="panel row" style="margin-top:10px">
-        <select id="bw-add"><option value="">Add a device…</option>${pickable.map((d) => `<option value="${esc(d.key)}">${esc(d.name)}</option>`).join('')}</select>
-      </div>` : ''}`;
+      ${controls}
+    </div>`;
+  }
 
-    view.querySelector('#bw-enabled').onchange = async (e) => {
-      await api('/api/shaper', { method: 'PUT', body: JSON.stringify({ enabled: e.target.checked }) });
-      settings.enabled = e.target.checked;
+  function bindCard(el) {
+    const key = el.dataset.key;
+    const save = async (patch) => {
+      const c = settings.devices[key] || {};
+      const r = await api(`/api/devices/${encodeURIComponent(key)}/shaper`,
+        { method: 'PUT', body: JSON.stringify({ downKbit: c.downKbit, upKbit: c.upKbit, priority: c.priority, ...patch }) });
+      Object.assign(settings, r.settings);
     };
-    view.querySelector('#bw-downlink').onchange = async (e) => {
-      const r = await api('/api/shaper', { method: 'PUT', body: JSON.stringify({ downlinkKbit: mbpsToKbit(e.target.value) ?? 0 }) });
-      settings.downlinkKbit = r.settings.downlinkKbit;
-    };
-    view.querySelector('#bw-uplink').onchange = async (e) => {
-      const r = await api('/api/shaper', { method: 'PUT', body: JSON.stringify({ uplinkKbit: mbpsToKbit(e.target.value) ?? 0 }) });
-      settings.uplinkKbit = r.settings.uplinkKbit;
-    };
-    const add = view.querySelector('#bw-add');
-    if (add) add.onchange = async (e) => {
-      if (!e.target.value) return;
-      const r = await api(`/api/devices/${encodeURIComponent(e.target.value)}/shaper`, { method: 'PUT', body: JSON.stringify({ priority: 3 }) });
-      Object.assign(settings, r.settings); enrolledKeys.length = 0; enrolledKeys.push(...Object.keys(settings.devices)); render();
-    };
-    view.querySelectorAll('.bw-dev').forEach((el) => {
+    el.querySelector('.bw-remove')?.addEventListener('click', async () => {
+      const r = await api(`/api/devices/${encodeURIComponent(key)}/shaper`, { method: 'PUT', body: JSON.stringify({ enrolled: false }) });
+      Object.assign(settings, r.settings); renderCards();
+    });
+    el.querySelector('.bw-manage')?.addEventListener('click', async () => {
+      const r = await api(`/api/devices/${encodeURIComponent(key)}/shaper`, { method: 'PUT', body: JSON.stringify({ priority: 3 }) });
+      Object.assign(settings, r.settings); renderCards();
+    });
+    el.querySelector('.bw-down-cap')?.addEventListener('change', (e) => save({ downKbit: mbpsToKbit(e.target.value) }));
+    el.querySelector('.bw-up-cap')?.addEventListener('change', (e) => save({ upKbit: mbpsToKbit(e.target.value) }));
+    el.querySelector('.bw-prio')?.addEventListener('change', (e) => save({ priority: Number(e.target.value) }));
+  }
+
+  function renderCards() {
+    const keys = shownKeys();
+    lastShown = keys.join(',');
+    const cards = view.querySelector('#bw-cards');
+    if (!cards) return;
+    cards.innerHTML = keys.length
+      ? keys.map(cardHtml).join('')
+      : (liveOk ? '<p class="small">No devices are using the internet right now.</p>' : '<p class="small">Reading usage from the router…</p>');
+    cards.querySelectorAll('.bw-dev').forEach(bindCard);
+    const addWrap = view.querySelector('#bw-add-wrap');
+    if (addWrap) {
+      const pick = pickableList();
+      addWrap.innerHTML = pick.length
+        ? `<select id="bw-add"><option value="">Manage another device…</option>${pick.map((d) => `<option value="${esc(d.key)}">${esc(d.name)}</option>`).join('')}</select>`
+        : '';
+      const add = view.querySelector('#bw-add');
+      if (add) add.onchange = async (e) => {
+        if (!e.target.value) return;
+        const r = await api(`/api/devices/${encodeURIComponent(e.target.value)}/shaper`, { method: 'PUT', body: JSON.stringify({ priority: 3 }) });
+        Object.assign(settings, r.settings); renderCards();
+      };
+    }
+  }
+
+  function updateNumbers() {
+    view.querySelectorAll('#bw-cards .bw-dev').forEach((el) => {
       const key = el.dataset.key;
-      const save = async (patch) => {
-        const c = settings.devices[key];
-        const r = await api(`/api/devices/${encodeURIComponent(key)}/shaper`,
-          { method: 'PUT', body: JSON.stringify({ downKbit: c.downKbit, upKbit: c.upKbit, priority: c.priority, ...patch }) });
-        Object.assign(settings, r.settings);
-      };
-      el.querySelector('.bw-remove').onclick = async () => {
-        await api(`/api/devices/${encodeURIComponent(key)}/shaper`, { method: 'PUT', body: JSON.stringify({ enrolled: false }) });
-        delete settings.devices[key]; enrolledKeys.length = 0; enrolledKeys.push(...Object.keys(settings.devices)); render();
-      };
-      el.querySelector('.bw-down-cap').onchange = (e) => save({ downKbit: mbpsToKbit(e.target.value) });
-      el.querySelector('.bw-up-cap').onchange = (e) => save({ upKbit: mbpsToKbit(e.target.value) });
-      el.querySelector('.bw-prio').onchange = (e) => save({ priority: Number(e.target.value) });
+      const r = liveByKey.get(key) || { down: 0, up: 0 };
+      const c = settings.devices[key];
+      const downScale = (c && c.downKbit) || settings.downlinkKbit || 50000;
+      const upScale = (c && c.upKbit) || settings.uplinkKbit || 50000;
+      el.querySelector('.bw-down').textContent = fmtRate(r.down);
+      el.querySelector('.bw-up').textContent = fmtRate(r.up);
+      const bars = el.querySelectorAll('.ubar span');
+      if (bars[0]) bars[0].style.width = `${Math.min(100, (r.down / (downScale * 1000)) * 100).toFixed(1)}%`;
+      if (bars[1]) bars[1].style.width = `${Math.min(100, (r.up / (upScale * 1000)) * 100).toFixed(1)}%`;
     });
   }
-  render();
 
-  // Live usage refresh (numbers + bars only, so controls keep focus).
+  view.innerHTML = `
+    <h1>Bandwidth</h1>
+    <p class="sub">Who's using the internet right now. Give a device priority when the line is busy, or cap one.</p>
+    <div class="notice">Usage is read from your router, so every device shows up. Giving a device priority or a cap sends
+      its traffic through the Pi so it can be shaped; if the Pi is ever off, it returns to the router on its own within a few minutes.</div>
+    <div class="panel" style="margin:10px 0">
+      <label class="row"><input type="checkbox" id="bw-enabled" ${settings.enabled ? 'checked' : ''}>
+        <span>&nbsp;Turn on bandwidth control</span></label>
+      <div class="small" style="margin-top:6px">Your internet plan's speed (Mbps) — needed for priority to work:
+        <label style="margin-right:8px">Download <input type="number" id="bw-downlink" min="1" step="1" value="${settings.downlinkKbit ? Math.round(settings.downlinkKbit / 1000) : ''}" placeholder="e.g. 200" style="width:5em"></label>
+        <label>Upload <input type="number" id="bw-uplink" min="1" step="1" value="${settings.uplinkKbit ? Math.round(settings.uplinkKbit / 1000) : ''}" placeholder="e.g. 20" style="width:5em"></label>
+        <div class="hint" style="margin-top:4px">Priority decides between the devices you manage: a favored device (1) takes what it needs; others (4–5) yield while it's busy and run full speed when it's idle.</div>
+      </div>
+    </div>
+    <div id="bw-cards"></div>
+    <div id="bw-add-wrap" class="panel row" style="margin-top:10px"></div>`;
+
+  view.querySelector('#bw-enabled').onchange = async (e) => {
+    await api('/api/shaper', { method: 'PUT', body: JSON.stringify({ enabled: e.target.checked }) });
+    settings.enabled = e.target.checked;
+  };
+  view.querySelector('#bw-downlink').onchange = async (e) => {
+    const r = await api('/api/shaper', { method: 'PUT', body: JSON.stringify({ downlinkKbit: mbpsToKbit(e.target.value) ?? 0 }) });
+    settings.downlinkKbit = r.settings.downlinkKbit;
+  };
+  view.querySelector('#bw-uplink').onchange = async (e) => {
+    const r = await api('/api/shaper', { method: 'PUT', body: JSON.stringify({ uplinkKbit: mbpsToKbit(e.target.value) ?? 0 }) });
+    settings.uplinkKbit = r.settings.uplinkKbit;
+  };
+
+  renderCards();
+
+  // Live per-device usage from the router's NAT table, refreshed while on this page.
   clearInterval(liveTimer);
-  liveTimer = setInterval(async () => {
+  const poll = async () => {
     if (!location.hash.startsWith('#/bandwidth')) return clearInterval(liveTimer);
     let data;
-    try { data = await api('/api/shaper'); } catch { return; }
-    if (!data.available) return;
-    view.querySelectorAll('.bw-dev').forEach((el) => {
-      const key = el.dataset.key;
-      const st = data.live && data.stats ? data.stats.devices[key] : null;
-      const c = settings.devices[key] || {};
-      const down = st ? st.downBitsPerSec : 0, up = st ? st.upBitsPerSec : 0;
-      el.querySelector('.bw-down').textContent = data.live ? fmtRate(down) : '—';
-      el.querySelector('.bw-up').textContent = data.live ? fmtRate(up) : '—';
-      const bars = el.querySelectorAll('.ubar span');
-      if (bars[0]) bars[0].style.width = `${Math.min(100, (down / ((c.downKbit || 50000) * 1000)) * 100).toFixed(1)}%`;
-      if (bars[1]) bars[1].style.width = `${Math.min(100, (up / ((c.upKbit || 50000) * 1000)) * 100).toFixed(1)}%`;
-    });
-  }, 1000);
+    try { data = await api('/api/bandwidth/live'); } catch { return; }
+    if (!data.available) { liveOk = false; return; }
+    liveOk = true;
+    liveByKey = new Map((data.devices || []).map((d) => [d.key, { down: d.downBitsPerSec, up: d.upBitsPerSec, conns: d.conns, ip: d.ip }]));
+    // Re-render when the set of shown devices changes, unless the user is editing a field.
+    const focused = view.contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName || '');
+    if (shownKeys().join(',') !== lastShown && !focused) renderCards();
+    else updateNumbers();
+  };
+  await poll();
+  liveTimer = setInterval(poll, 2500);
 }
 
 // ---------- page routing ----------

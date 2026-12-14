@@ -131,6 +131,37 @@ export function parseDeviceTable(html: string): RouterDevice[] | null {
   return out;
 }
 
+/** Cumulative internet bytes per LAN device from the router's NAT (conntrack) table. */
+export interface NatBytes { up: number; down: number; conns: number }
+
+const LAN_IP = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/;
+
+/**
+ * Parses the router's NAT table page (modemstatus_nattable.html). Its `init_value` is the
+ * conntrack table: each connection has two "src=.. dst=.. … bytes=N" tuples (original and reply
+ * directions). Summed per LAN source IP this gives cumulative internet bytes up (traffic the device
+ * sent) and down (traffic it received). Diff two reads over time for a live rate. Only NAT'd
+ * (internet-bound) traffic is counted — LAN-to-LAN transfers never enter the table.
+ */
+export function parseNatTable(html: string): Map<string, NatBytes> {
+  const m = html.match(/var\s+init_value\s*=\s*"([^"]*)"/);
+  const out = new Map<string, NatBytes>();
+  if (!m) return out;
+  for (const entry of decodeEntities(m[1]).split('|')) {
+    const tuples = [...entry.matchAll(/src=(\d+\.\d+\.\d+\.\d+)\s+dst=(\d+\.\d+\.\d+\.\d+)\s+sport=\d+\s+dport=\d+\s+packets=\d+\s+bytes=(\d+)/g)];
+    if (!tuples.length) continue;
+    const orig = tuples[0];
+    const lanIp = LAN_IP.test(orig[1]) ? orig[1] : (LAN_IP.test(orig[2]) ? orig[2] : null);
+    if (!lanIp) continue;
+    const e = out.get(lanIp) ?? { up: 0, down: 0, conns: 0 };
+    e.conns++;
+    e.up += Number(orig[3]);                 // original direction: device -> internet
+    if (tuples[1]) e.down += Number(tuples[1][3]); // reply direction: internet -> device
+    out.set(lanIp, e);
+  }
+  return out;
+}
+
 export function parseLoginPage(html: string): { sessionKey: string; modulus: string; exponent: string; keyBits: number | null } | null {
   const sessionKey = html.match(/var sessionKey\s*=\s*'(\d+)'/)?.[1];
   const key = html.match(/RSAKeyPair\(\s*"([0-9A-Fa-f]+)"\s*,\s*"[0-9A-Fa-f]*"\s*,\s*"([0-9A-Fa-f]+)"\s*(?:,\s*(\d+))?\s*\)/);
@@ -211,5 +242,18 @@ export class RouterClient {
     const second = parseDeviceTable(await this.get('/modemstatus_activeuserlist.html'));
     if (second) return second;
     throw new RouterAuthError('The router did not accept the saved password.');
+  }
+
+  /**
+   * Cumulative internet bytes per LAN device from the router's NAT table, signing in if the saved
+   * session has expired. Returns an empty map if the page can't be read (so a bad poll is harmless).
+   */
+  async natBytes(): Promise<Map<string, NatBytes>> {
+    if (this.cookie) {
+      const first = parseNatTable(await this.get('/modemstatus_nattable.html'));
+      if (first.size) return first;
+    }
+    await this.login();
+    return parseNatTable(await this.get('/modemstatus_nattable.html'));
   }
 }
