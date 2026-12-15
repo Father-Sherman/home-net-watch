@@ -76,7 +76,14 @@ export const isChurchHost = (domain: string): boolean => STUDY_SITE_ROOTS.some((
  * Claude / Anthropic hosts, kept reachable even on a locked device (alongside the church's sites), so
  * Claude keeps working while a study lock is in force. Not counted as study time.
  */
-export const ALWAYS_ALLOWED_ROOTS = ['anthropic.com', 'claude.ai', 'claude.com', 'claudeusercontent.com'];
+export const ALWAYS_ALLOWED_ROOTS = [
+  // Claude / Anthropic
+  'anthropic.com', 'claude.ai', 'claude.com', 'claudeusercontent.com',
+  // Microsoft Teams (messaging + its sign-in)
+  'teams.microsoft.com', 'teams.live.com', 'cloud.microsoft', 'skype.com', 'microsoftonline.com',
+  // Google
+  'google.com', 'gstatic.com',
+];
 export const isAlwaysAllowedHost = (domain: string): boolean => ALWAYS_ALLOWED_ROOTS.some((r) => matches(domain, r));
 
 export interface StudyGateSource {

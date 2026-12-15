@@ -185,7 +185,7 @@ describe('StudyLockWatch.blocks (household lock)', () => {
   it('blocks all non-church sites on a locked device until the source studies', () => {
     const w = lockOf({ [PHONE]: minutes(todayStart, 5) });
     w.refresh(now);
-    expect(w.blocks('www.google.com', PC, now)).toBe(true);
+    expect(w.blocks('www.bing.com', PC, now)).toBe(true);
     expect(w.blocks('www.youtube.com', PC, now)).toBe(true);
     expect(w.blocks('api.weather.com', PHONE, now)).toBe(true); // the source device is locked too
   });
@@ -198,45 +198,47 @@ describe('StudyLockWatch.blocks (household lock)', () => {
     expect(w.blocks('media2.ldscdn.org', PC, now)).toBe(false);
   });
 
-  it('always lets Claude/Anthropic through even on a locked device', () => {
+  it('always lets the allowlisted services through even on a locked device', () => {
     const w = lockOf({}); // nobody has studied — everything else is locked
     w.refresh(now);
     expect(w.blocks('claude.ai', PC, now)).toBe(false);
     expect(w.blocks('api.anthropic.com', PC, now)).toBe(false);
     expect(w.blocks('claude.com', PHONE, now)).toBe(false);
-    expect(w.blocks('www.google.com', PC, now)).toBe(true); // but not everything
+    expect(w.blocks('teams.microsoft.com', PC, now)).toBe(false);
+    expect(w.blocks('www.google.com', PC, now)).toBe(false);
+    expect(w.blocks('www.bing.com', PC, now)).toBe(true); // but not everything
   });
 
   it('brings the whole group online once the source (phone) earns its study', () => {
     const w = lockOf({ [PHONE]: minutes(todayStart + 3_600_000, 35) });
     w.refresh(now);
-    expect(w.blocks('www.google.com', PC, now)).toBe(false); // PC online because the PHONE studied
+    expect(w.blocks('www.bing.com', PC, now)).toBe(false); // PC online because the PHONE studied
     expect(w.blocks('www.youtube.com', PHONE, now)).toBe(false);
   });
 
   it('never touches a device that is not in the locked list (fails open)', () => {
     const w = lockOf({});
     w.refresh(now);
-    expect(w.blocks('www.google.com', 'some-other-device', now)).toBe(false);
+    expect(w.blocks('www.bing.com', 'some-other-device', now)).toBe(false);
   });
 
   it('does nothing when the lock is off', () => {
     const w = lockOf({}, false);
     w.refresh(now);
-    expect(w.blocks('www.google.com', PC, now)).toBe(false);
+    expect(w.blocks('www.bing.com', PC, now)).toBe(false);
   });
 
   it('does nothing when misconfigured (no source), so it can never strand a device', () => {
     const w = new StudyLockWatch(lockSource({ on: true, minutes: 30, source: null, devices: [PC] }, {}));
     w.refresh(now);
-    expect(w.blocks('www.google.com', PC, now)).toBe(false);
+    expect(w.blocks('www.bing.com', PC, now)).toBe(false);
   });
 
   it('re-locks on a new day even before the next refresh', () => {
     const w = lockOf({ [PHONE]: minutes(todayStart + 3_600_000, 35) });
     w.refresh(now); // earned today
     const tomorrow = new Date('2026-12-15T06:00:00');
-    expect(w.blocks('www.google.com', PC, tomorrow)).toBe(true);
+    expect(w.blocks('www.bing.com', PC, tomorrow)).toBe(true);
     expect(w.blocks('www.churchofjesuschrist.org', PC, tomorrow)).toBe(false); // but study still reachable
   });
 
