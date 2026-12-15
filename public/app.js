@@ -385,6 +385,9 @@ async function deviceView(key, params) {
   let allDevices = [], slData = null;
   try { allDevices = (await api('/api/devices')).devices; } catch { /* ignore */ }
   try { slData = await api('/api/studylock'); } catch { /* ignore */ }
+  // Which device you're viewing from right now, so the study-lock list can mark "(this device)".
+  let viewerKey = null;
+  try { viewerKey = (await api('/api/whoami')).key; } catch { /* ignore */ }
   const named = allDevices.filter((x) => x.label && !x.hidden && x.key !== key);
   const lockDevices = allDevices
     .filter((x) => (!x.hidden || x.label) && x.key !== 'this-pc' && !String(x.key).startsWith('ip:'))
@@ -420,7 +423,7 @@ async function deviceView(key, params) {
     ${identityHtml}
 
     ${approvedHtml(data.approved, data.notApproved)}
-    ${scriptureStudyHtml(data.study, slData, key, lockDevices, slDevName, isToday)}
+    ${scriptureStudyHtml(data.study, slData, key, lockDevices, slDevName, isToday, viewerKey)}
     ${limitsHtml(data.limits, isToday)}
 
     ${calendarHtml(data.days, (dt) => link(dt), isoDate(day))}
@@ -596,7 +599,7 @@ async function deviceView(key, params) {
  * devices offline (the household lock, with this device as its source). One shared target drives both.
  * `st` is data.study (this device's gate + today's study); `sl` is { lock, status } from /api/studylock.
  */
-function scriptureStudyHtml(st, sl, thisKey, devs, devNm, isToday) {
+function scriptureStudyHtml(st, sl, thisKey, devs, devNm, isToday, viewerKey) {
   if (!st) return '';
   const canLock = thisKey !== 'this-pc' && !String(thisKey).startsWith('ip:');
   const lock = sl?.lock ?? { on: false, minutes: 30, source: null, devices: [] };
@@ -620,7 +623,7 @@ function scriptureStudyHtml(st, sl, thisKey, devs, devNm, isToday) {
   if (canLock && !otherLock) {
     const slOn = lock.on && isSource;
     const chips = slOn ? `<div class="chips" style="margin-top:6px">${devs.map((x) => `
-        <label class="chip" style="cursor:pointer"><input type="checkbox" data-sl="${esc(x.key)}" ${lock.devices.includes(x.key) ? 'checked' : ''}> ${esc(x.name)}${x.key === thisKey ? ' (this device)' : ''}</label>`).join('') || '<span class="small">No other devices yet.</span>'}</div>` : '';
+        <label class="chip" style="cursor:pointer"><input type="checkbox" data-sl="${esc(x.key)}" ${lock.devices.includes(x.key) ? 'checked' : ''}> ${esc(x.name)}${x.key === viewerKey ? ' (this device)' : ''}</label>`).join('') || '<span class="small">No other devices yet.</span>'}</div>` : '';
     holdGroup = `<label class="toggle" style="margin-top:10px"><input type="checkbox" id="slOn" ${slOn ? 'checked' : ''}> Hold other devices offline (scripture sites only)</label>${chips}`;
   } else if (canLock && otherLock) {
     const who = devNm(lock.source);

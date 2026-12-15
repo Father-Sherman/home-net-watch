@@ -130,7 +130,9 @@ setInterval(() => { store.flush(); limitWatch.refresh(); studyWatch.refresh(); s
 // Record of times the Pi was off, unplugged, or Home Net Watch was stopped (shown on the dashboard).
 const uptime = new UptimeWatch(store, systemEnv());
 const info: ServerInfo = { dnsListening: false, dnsError: null, upstreams: config.upstreams, startedAt: Date.now(), platform: process.platform, uptime,
-  networkOrder: config.networkOrder };
+  networkOrder: config.networkOrder,
+  // The device key of whoever is viewing the dashboard, from their address (so the UI can mark it).
+  viewer: (ip) => devices.resolve(ip).key };
 
 let proxy: RunningProxy | null = null;
 try {

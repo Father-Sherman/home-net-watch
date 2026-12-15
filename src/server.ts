@@ -27,6 +27,8 @@ export interface ServerInfo {
   dnsListening: boolean; dnsError: string | null; upstreams: string[]; startedAt: number; platform?: string; uptime?: UptimeHooks;
   /** Order of the Wi-Fi network sections on the Devices screen (from data/config.json). */
   networkOrder?: string[];
+  /** Resolve the device key of whoever is viewing the dashboard, from their IP (the browsing device). */
+  viewer?: (ip: string) => string;
 }
 
 function startOfToday(): number {
@@ -213,9 +215,13 @@ export function createHandler(
       if (p.startsWith('/api/')) {
         store.flush();
         if (req.method === 'GET' && p === '/api/status') {
-          const { uptime, ...rest } = info;
+          const { uptime, viewer, ...rest } = info;
           return send(res, 200, { ...rest, ...store.stats(startOfToday()), router: router?.status() ?? null, now: Date.now(),
             downtime: uptime?.report(Date.now() - 30 * 86_400_000) ?? null });
+        }
+        // Which device is viewing the dashboard right now (resolved from the browsing device's address).
+        if (req.method === 'GET' && p === '/api/whoami') {
+          return send(res, 200, { key: info.viewer ? info.viewer(clientIp) : null });
         }
         if (req.method === 'POST' && p === '/api/downtime/seen') {
           info.uptime?.markSeen();
