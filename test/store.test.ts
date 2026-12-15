@@ -113,3 +113,85 @@ describe('Store', () => {
     expect(s.prune(90)).toBe(1);
   });
 });
+
+describe('Device identity (one named device, many addresses)', () => {
+  const BRAD = '24:f4:0a:7a:99:37';   // Brad's Phone  (Galaxy-A17-5G)
+  const SID = '0a:35:03:86:31:d4';    // Sid's Phone   (Galaxy-A17-5G)
+  const ROT = '6e:e9:e8:99:c3:7d';    // a rotated address of one of the two phones
+  const PC = '98:48:27:c3:07:6e';     // Brad's PC     (DESKTOP-1JUU14T, unique name)
+  const PCROT = 'aa:aa:aa:00:00:01';  // a rotated address of the PC
+
+  function seed() {
+    const s = new Store(':memory:');
+    const now = Date.now();
+    s.enqueue(row(BRAD, 'www.samsung.com', now - 2000, '192.168.0.122'));
+    s.enqueue(row(SID, 'www.roblox.com', now - 2000, '192.168.0.121'));
+    s.enqueue(row(PC, 'www.microsoft.com', now - 2000, '192.168.0.30'));
+    s.enqueue(row(ROT, 'www.google.com', now - 1500, '192.168.0.120'));   // unnamed rotated phone
+    s.enqueue(row(PCROT, 'www.microsoft.com', now - 1500, '192.168.0.131')); // unnamed rotated PC
+    s.flush();
+    s.updateDevice(BRAD, { label: "Brad's Phone" });
+    s.updateDevice(SID, { label: "Sid's Phone" });
+    s.updateDevice(PC, { label: "Brad's PC" });
+    s.saveRouterDevices([
+      { mac: BRAD, ip: '192.168.0.122', name: 'Galaxy-A17-5G', connection: 'wifi', network: 'Moria', active: true },
+      { mac: SID, ip: '192.168.0.121', name: 'Galaxy-A17-5G', connection: 'wifi', network: 'Moria', active: true },
+      { mac: PC, ip: '192.168.0.30', name: 'DESKTOP-1JUU14T', connection: 'wifi', network: 'Moria', active: true },
+      { mac: ROT, ip: '192.168.0.120', name: 'Galaxy-A17-5G', connection: 'wifi', network: 'Moria', active: true },
+      { mac: PCROT, ip: '192.168.0.131', name: 'DESKTOP-1JUU14T', connection: 'wifi', network: 'Moria', active: true },
+    ]);
+    return { s, now };
+  }
+
+  it('links a rotated address into a named device, folding history and per-device settings', () => {
+    const { s, now } = seed();
+    s.enqueue(row(ROT, 'www.youtube.com', now - 1000, '192.168.0.120'));
+    s.flush();
+    const bs = s.blockSettings(); bs.exempt = [ROT]; s.setBlockSettings(bs);
+
+    expect(s.linkDevice(ROT, BRAD).ok).toBe(true);
+    expect(s.device(ROT)).toBeNull();                                      // merged away
+    expect(s.device(BRAD)!.label).toBe("Brad's Phone");
+    expect(s.activity(BRAD, now - 3600_000, now + 1, false).total).toBe(3); // samsung + google + youtube
+    expect(s.blockSettings().exempt).toEqual([BRAD]);                       // setting re-pointed
+    expect(s.canonicalKey(ROT)).toBe(BRAD);                                 // future lookups map here
+    expect(s.aliasesOf(BRAD)).toEqual([ROT]);
+  });
+
+  it('auto-matches a unique router name, but never the two identical phones', () => {
+    const { s } = seed();
+    expect(s.autoMatches()).toEqual([{ from: PCROT, to: PC, label: "Brad's PC" }]);
+  });
+
+  it('offers both twins as one-tap matches for an ambiguous unnamed address', () => {
+    const { s } = seed();
+    const rot = s.device(ROT)!;
+    expect(rot.label).toBeNull();
+    expect(rot.matches.map((m) => m.label).sort()).toEqual(["Brad's Phone", "Sid's Phone"]);
+    // a named device offers no self-suggestion
+    expect(s.device(BRAD)!.matches).toEqual([]);
+  });
+
+  it('unlink detaches future lookups but keeps the merged history', () => {
+    const { s } = seed();
+    s.linkDevice(ROT, BRAD);
+    expect(s.canonicalKey(ROT)).toBe(BRAD);
+    expect(s.unlinkDevice(ROT)).toBe(true);
+    expect(s.canonicalKey(ROT)).toBe(ROT);
+    expect(s.unlinkDevice(ROT)).toBe(false);
+  });
+
+  it('refuses to link a device to itself or to This PC', () => {
+    const { s } = seed();
+    expect(s.linkDevice(BRAD, BRAD).ok).toBe(false);
+    expect(s.linkDevice('this-pc', BRAD).ok).toBe(false);
+    expect(s.linkDevice(ROT, 'this-pc').ok).toBe(false);
+  });
+
+  it('follows the chain if the link target is itself an alias', () => {
+    const { s } = seed();
+    s.linkDevice(ROT, BRAD);            // ROT -> Brad
+    s.linkDevice(PCROT, ROT);           // link to ROT, which belongs to Brad -> should resolve to Brad
+    expect(s.canonicalKey(PCROT)).toBe(BRAD);
+  });
+});

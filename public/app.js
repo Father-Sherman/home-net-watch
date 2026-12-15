@@ -280,6 +280,11 @@ async function devicesView() {
     await api(`/api/devices/${encodeURIComponent(d.key)}`, { method: 'PATCH', body: JSON.stringify({ hidden: !d.hidden }) });
     devicesView();
   }));
+  view.querySelectorAll('[data-link]').forEach((b) => b.addEventListener('click', async () => {
+    b.disabled = true;
+    await api(`/api/devices/${encodeURIComponent(b.dataset.link)}/link`, { method: 'POST', body: JSON.stringify({ to: b.dataset.to }) });
+    devicesView();
+  }));
   view.querySelectorAll('[data-suspend]').forEach((b) => b.addEventListener('click', async () => {
     const on = b.dataset.on === '1';
     b.disabled = true; b.textContent = on ? 'Resuming…' : 'Suspending…';
@@ -318,6 +323,9 @@ function deviceCard(d) {
           <button class="ack-btn" data-known="${esc(d.key)}" title="Stop flagging this device without naming it (e.g. a guest's phone)">Got it</button>` : ''}
         ${d.approvedOnly ? `<span class="approved-tag" title="Only approved sites work on this device">Approved sites only</span>` : ''}
       </div>
+      ${!name && d.matches?.length ? `<div class="match-suggest">Same device as:
+        ${d.matches.map((m) => `<button class="match-btn" data-link="${esc(d.key)}" data-to="${esc(m.key)}">${esc(m.label)}</button>`).join('')}
+        <button class="match-btn ghost" data-known="${esc(d.key)}" title="It's a different device — stop suggesting">It's new</button></div>` : ''}
       ${d.blockedNew && d.blockedSites?.length ? `<div class="flag-sites">Blocked today: ${d.blockedSites.map(esc).join(', ')}${d.blockedToday > d.blockedSites.length ? ' …' : ''}
         <button class="ack-btn" data-ack="${esc(d.key)}" title="Turn this card back to normal. It turns red again if there's a new attempt.">Got it</button></div>` : ''}
       <div class="meta">Last active ${ago(d.lastSeen)}${d.hidden ? ' · hidden' : ''}<br>${esc(deviceSubtitle(d))}</div>
@@ -373,6 +381,20 @@ async function deviceView(key, params) {
     const sh = await api('/api/shaper');
     if (sh.available) { suspended = !!sh.settings.devices[key]?.suspended; suspendable = key !== 'this-pc' && !String(key).startsWith('ip:') && !!d.mac; }
   } catch { /* shaper not available here */ }
+  // Other named devices, for the manual "this is the same device as…" linker.
+  let named = [];
+  try { named = (await api('/api/devices')).devices.filter((x) => x.label && !x.hidden && x.key !== key); } catch { /* ignore */ }
+  const identityHtml = `
+    ${!d.label && d.matches?.length ? `<div class="panel match-panel" style="margin:12px 0">
+      <strong>Is this one of your devices?</strong>
+      <p class="sub">It reports the same name as these (identical model). Tap the right one to give it that name and history:</p>
+      <div class="match-suggest">${d.matches.map((m) => `<button class="match-btn" data-link2="${esc(m.key)}">${esc(m.label)}</button>`).join('')}
+        <button class="match-btn ghost" id="itsNew" title="A different device — stop suggesting">It's new</button></div></div>` : ''}
+    ${d.aliases?.length ? `<p class="sub">Also recognized at ${d.aliases.length} other address${d.aliases.length > 1 ? 'es' : ''} it has used (rotated Wi-Fi). <button class="link" id="unlinkAll">Separate them</button></p>` : ''}
+    ${d.label && named.length ? `<details class="rule-sites" style="margin:10px 0"><summary>Same as another device?</summary>
+      <div class="row" style="margin-top:8px"><label>This device is really: <select id="linkTo"><option value="">—</option>${named.map((n) => `<option value="${esc(n.key)}">${esc(n.label)}</option>`).join('')}</select></label>
+        <button id="linkBtn">Merge into it</button></div>
+      <p class="small">Use this only if this is truly the same physical device — its history and rules will join that one.</p></details>` : ''}`;
   const day = new Date(data.from);
   const prev = new Date(day); prev.setDate(prev.getDate() - 1);
   const next = new Date(day); next.setDate(next.getDate() + 1);
@@ -389,6 +411,7 @@ async function deviceView(key, params) {
     </div>
     ${suspended ? '<p class="sub" style="color:var(--warn);margin-top:-6px">⏸ Internet is paused for this device.</p>' : ''}
     <p class="sub">${esc(deviceSubtitle(d))} · first seen ${when(d.firstSeen)}</p>
+    ${identityHtml}
 
     ${approvedHtml(data.approved, data.notApproved)}
     ${studyHtml(data.study, isToday)}
@@ -523,6 +546,26 @@ async function deviceView(key, params) {
   });
   view.querySelector('#rename').addEventListener('click', async () => {
     if (await renameDevice(key, d.label ?? d.routerName, d.routerName ? `The router calls it "${d.routerName}".` : '')) route();
+  });
+  // Device identity: one-tap "same as", manual merge, and separate.
+  const linkTo = async (to) => {
+    const r = await api(`/api/devices/${encodeURIComponent(key)}/link`, { method: 'POST', body: JSON.stringify({ to }) });
+    location.hash = `#/device/${encodeURIComponent(r.device?.key ?? to)}`;
+  };
+  view.querySelectorAll('[data-link2]').forEach((b) => b.addEventListener('click', () => { b.disabled = true; linkTo(b.dataset.link2); }));
+  view.querySelector('#itsNew')?.addEventListener('click', async (e) => {
+    e.target.disabled = true;
+    await api(`/api/devices/${encodeURIComponent(key)}/known`, { method: 'POST' });
+    deviceView(key, params);
+  });
+  view.querySelector('#linkBtn')?.addEventListener('click', () => {
+    const to = view.querySelector('#linkTo').value;
+    if (to) linkTo(to);
+  });
+  view.querySelector('#unlinkAll')?.addEventListener('click', async (e) => {
+    e.target.disabled = true;
+    for (const a of d.aliases) await api(`/api/devices/${encodeURIComponent(a)}/unlink`, { method: 'POST' });
+    deviceView(key, params);
   });
   view.querySelector('#date').addEventListener('change', (e) => { if (e.target.value) location.hash = link(new Date(e.target.value + 'T00:00')); });
   view.querySelector('#bg').addEventListener('change', (e) => { location.hash = link(day, e.target.checked); });

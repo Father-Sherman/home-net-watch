@@ -75,4 +75,12 @@ describe('DeviceResolver', () => {
     expect(r.hasIp('192.168.0.112')).toBe(true);
     expect(r.hasIp('192.168.0.200')).toBe(false);
   });
+  it('attributes a linked address to the device it belongs to (canonical)', async () => {
+    const primary = '24:f4:0a:7a:99:37';
+    const rotated = 'd6:00:00:00:00:7b'; // present in ARP at .112
+    const r = new DeviceResolver(() => {}, async () => ARP, (mac) => (mac === rotated ? primary : mac));
+    await r.refresh();
+    // the lookup keeps the real current MAC but is attributed to the named device
+    expect(r.resolve('192.168.0.112')).toEqual({ key: primary, mac: rotated });
+  });
 });

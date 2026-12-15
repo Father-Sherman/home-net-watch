@@ -141,6 +141,54 @@ export class Store {
     return rows.length;
   }
 
+  /**
+   * Re-point every reference to device `from` at device `to`: stored lookups, block rules, and
+   * every per-device setting (exempt, approved sites, study gate/lock, time limits + bonus, shaper).
+   * Does NOT touch the devices table or the pending queue — callers handle those. Must run inside a
+   * transaction. Shared by mergeDevice (fold an "ip:" device into its MAC) and linkDevice (attach a
+   * rotated address to a named device).
+   */
+  private rekeyReferences(from: string, to: string): void {
+    this.db.prepare(`UPDATE lookups SET device = ? WHERE device = ?`).run(to, from);
+    this.db.prepare(`UPDATE block_rules SET device = ? WHERE device = ?`).run(to, from);
+    const s = this.blockSettings();
+    let dirty = false;
+    if (s.exempt.includes(from)) { s.exempt = [...new Set(s.exempt.map((k) => (k === from ? to : k)))]; dirty = true; }
+    const a = s.approved[from];
+    if (a) {
+      const b = s.approved[to];
+      s.approved = { ...s.approved, [to]: b ? { on: a.on || b.on, sites: [...new Set([...b.sites, ...a.sites])] } : a };
+      delete s.approved[from];
+      dirty = true;
+    }
+    if (s.studyGate?.[from]) {
+      if (!s.studyGate[to]) s.studyGate = { ...s.studyGate, [to]: s.studyGate[from] };
+      delete s.studyGate[from];
+      dirty = true;
+    }
+    if (s.studyLock) {
+      let sl = s.studyLock;
+      if (sl.source === from) { sl = { ...sl, source: to }; dirty = true; }
+      if (sl.devices?.includes(from)) { sl = { ...sl, devices: [...new Set(sl.devices.map((k) => (k === from ? to : k)))] }; dirty = true; }
+      s.studyLock = sl;
+    }
+    if (dirty) this.setBlockSettings(s);
+    const limits = this.timeLimits();
+    if (limits.some((l) => l.device === from)) this.setTimeLimits(limits.map((l) => (l.device === from ? { ...l, device: to } : l)));
+    const bonus = this.getSetting<{ date: string; extra: Record<string, number>; at?: Record<string, number[]> }>('limits.bonus');
+    if (bonus) {
+      const rekey = <T>(o: Record<string, T> | undefined) =>
+        Object.fromEntries(Object.entries(o ?? {}).map(([k, v]) => [k.endsWith('|' + from) ? k.slice(0, -from.length) + to : k, v]));
+      this.setSetting('limits.bonus', { ...bonus, extra: rekey(bonus.extra), at: rekey(bonus.at) });
+    }
+    const shaper = this.getSetting<{ devices?: Record<string, unknown> }>('shaper');
+    if (shaper?.devices?.[from]) {
+      if (!shaper.devices[to]) shaper.devices[to] = shaper.devices[from];
+      delete shaper.devices[from];
+      this.setSetting('shaper', shaper);
+    }
+  }
+
   /** Once a device's hardware address is learned, fold its "ip:" history into the real device. */
   mergeDevice(ip: string, mac: string): void {
     const from = `ip:${ip}`;
@@ -149,25 +197,7 @@ export class Store {
     if (!old) return;
     this.db.exec('BEGIN');
     try {
-      this.db.prepare(`UPDATE lookups SET device = ? WHERE device = ?`).run(mac, from);
-      this.db.prepare(`UPDATE block_rules SET device = ? WHERE device = ?`).run(mac, from);
-      const s = this.blockSettings();
-      if (s.exempt.includes(from)) s.exempt = s.exempt.map((k) => (k === from ? mac : k));
-      const a = s.approved[from];
-      if (a) {
-        const b = s.approved[mac];
-        s.approved = { ...s.approved, [mac]: b ? { on: a.on || b.on, sites: [...new Set([...b.sites, ...a.sites])] } : a };
-        delete s.approved[from];
-      }
-      this.setBlockSettings(s);
-      const limits = this.timeLimits();
-      if (limits.some((l) => l.device === from)) this.setTimeLimits(limits.map((l) => (l.device === from ? { ...l, device: mac } : l)));
-      const bonus = this.getSetting<{ date: string; extra: Record<string, number>; at?: Record<string, number[]> }>('limits.bonus');
-      if (bonus) {
-        const rekey = <T>(o: Record<string, T> | undefined) =>
-          Object.fromEntries(Object.entries(o ?? {}).map(([k, v]) => [k.endsWith('|' + from) ? k.slice(0, -from.length) + mac : k, v]));
-        this.setSetting('limits.bonus', { ...bonus, extra: rekey(bonus.extra), at: rekey(bonus.at) });
-      }
+      this.rekeyReferences(from, mac);
       this.db.prepare(`
         INSERT INTO devices (key, mac, ip, label, hidden, first_seen, last_seen) VALUES (?,?,?,?,?,?,?)
         ON CONFLICT(key) DO UPDATE SET ip = excluded.ip, label = COALESCE(devices.label, excluded.label),
@@ -179,6 +209,102 @@ export class Store {
       this.db.exec('ROLLBACK');
       throw e;
     }
+  }
+
+  // ---------- device identity (one named device, many addresses) ----------
+
+  /** Alias map: a rotated/extra address (its device key) -> the named device key it belongs to. */
+  deviceAliases(): Record<string, string> {
+    return this.getSetting<Record<string, string>>('device.aliases') ?? {};
+  }
+
+  /** Follow an alias to the device key that owns it (links never chain, so one hop). */
+  canonicalKey(key: string): string {
+    return this.deviceAliases()[key] ?? key;
+  }
+
+  /** The router's reported name (hostname) for a device key, if the router has one. */
+  routerNameOf(key: string): string | null {
+    const d = this.db.prepare(`SELECT mac, ip, key FROM devices WHERE key = ?`).get(key) as Row | undefined;
+    if (!d) return null;
+    const r = this.routerInfo(d.mac as string | null, String(d.key).startsWith('ip:') || d.key === THIS_PC ? (d.ip as string) : null);
+    return (r?.name as string | undefined) ?? null;
+  }
+
+  /** Named, visible devices that report this router name — the candidates a rotated address could be. */
+  namedByRouterName(name: string | null): { key: string; label: string }[] {
+    if (!name) return [];
+    const rows = this.db.prepare(`
+      SELECT d.key, d.label FROM devices d JOIN router_devices rd ON rd.mac = d.mac
+      WHERE d.label IS NOT NULL AND d.hidden = 0 AND rd.name = ?`).all(name) as Row[];
+    return rows.map((r) => ({ key: r.key as string, label: r.label as string }));
+  }
+
+  /**
+   * Unnamed, visible devices whose router name identifies exactly one named device: the safe
+   * auto-matches (address `from` -> named device `to`). Ambiguous names (two identical phones)
+   * match several and are left out, to be resolved by a tap in the UI.
+   */
+  autoMatches(): { from: string; to: string; label: string }[] {
+    const rows = this.db.prepare(`
+      SELECT d.key, rd.name AS rname FROM devices d JOIN router_devices rd ON rd.mac = d.mac
+      WHERE d.label IS NULL AND d.hidden = 0 AND d.mac IS NOT NULL AND rd.name IS NOT NULL`).all() as Row[];
+    const out: { from: string; to: string; label: string }[] = [];
+    for (const d of rows) {
+      const named = this.namedByRouterName(d.rname as string);
+      if (named.length === 1 && named[0].key !== d.key) out.push({ from: d.key as string, to: named[0].key, label: named[0].label });
+    }
+    return out;
+  }
+
+  /** Addresses (device keys) currently aliased to this device key. */
+  aliasesOf(key: string): string[] {
+    const a = this.deviceAliases();
+    return Object.keys(a).filter((k) => a[k] === key);
+  }
+
+  /**
+   * Attach address `fromKey` to named device `toKey`: fold its history, rules and limits in, and
+   * remember the alias so future lookups from that address are attributed to the named device.
+   */
+  linkDevice(fromKey: string, toKey: string): { ok: boolean; error?: string } {
+    const to = this.canonicalKey(toKey); // if the target is itself an alias, point at its owner
+    if (fromKey === to) return { ok: false, error: 'same device' };
+    if (fromKey === THIS_PC || to === THIS_PC) return { ok: false, error: 'cannot link This PC' };
+    if (String(fromKey).startsWith('ip:')) return { ok: false, error: 'address not resolved yet' };
+    if (!this.db.prepare(`SELECT 1 FROM devices WHERE key = ?`).get(to)) return { ok: false, error: 'target not found' };
+    const fromRow = this.db.prepare(`SELECT * FROM devices WHERE key = ?`).get(fromKey) as Row | undefined;
+    this.db.exec('BEGIN');
+    try {
+      if (fromRow) {
+        for (const r of this.pending) if (r.device === fromKey) r.device = to;
+        this.rekeyReferences(fromKey, to);
+        this.db.prepare(`
+          INSERT INTO devices (key, mac, ip, label, hidden, first_seen, last_seen) VALUES (?,?,?,?,?,?,?)
+          ON CONFLICT(key) DO UPDATE SET ip = excluded.ip, label = COALESCE(devices.label, excluded.label),
+            first_seen = MIN(devices.first_seen, excluded.first_seen), last_seen = MAX(devices.last_seen, excluded.last_seen)`)
+          .run(to, fromRow.mac, fromRow.ip, fromRow.label, fromRow.hidden, fromRow.first_seen, fromRow.last_seen);
+        this.db.prepare(`DELETE FROM devices WHERE key = ?`).run(fromKey);
+      }
+      const aliases = this.deviceAliases();
+      aliases[fromKey] = to;
+      for (const k of Object.keys(aliases)) if (aliases[k] === fromKey) aliases[k] = to; // re-point anything that chained to fromKey
+      this.setSetting('device.aliases', aliases);
+      this.db.exec('COMMIT');
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+    return { ok: true };
+  }
+
+  /** Forget an alias: future lookups from that address become their own device again (history stays merged). */
+  unlinkDevice(fromKey: string): boolean {
+    const aliases = this.deviceAliases();
+    if (!(fromKey in aliases)) return false;
+    delete aliases[fromKey];
+    this.setSetting('device.aliases', aliases);
+    return true;
   }
 
   updateDevice(key: string, patch: { label?: string | null; hidden?: boolean }): boolean {
@@ -500,8 +626,11 @@ export class Store {
       GROUP BY site ORDER BY n DESC LIMIT 3`);
     return rows.map((d) => {
       const c = counts.get(d.key, sinceTs) as Row;
+      const dj = this.deviceJson(d);
       return {
-      ...this.deviceJson(d),
+      ...dj,
+      // Named devices sharing this one's router name — shown as one-tap "same as" chips on unnamed devices.
+      matches: !dj.label && dj.routerName ? this.namedByRouterName(dj.routerName).filter((m) => m.key !== d.key) : [],
       lookups: Number(c.n),
       blockedToday: Number(c.b),
       blockedSites: Number(c.b) ? (blockedSites.all(d.key, sinceTs) as Row[]).map((r) => r.site as string) : [],
@@ -519,7 +648,12 @@ export class Store {
 
   device(key: string) {
     const d = this.db.prepare(`SELECT * FROM devices WHERE key = ?`).get(key) as Row | undefined;
-    return d ? this.deviceJson(d) : null;
+    if (!d) return null;
+    const dj = this.deviceJson(d);
+    // Addresses folded into this device, and — when this one is still unnamed — the named devices
+    // that share its router name (the one-tap "is this X?" suggestions for identical-model phones).
+    const matches = !dj.label && dj.routerName ? this.namedByRouterName(dj.routerName).filter((m) => m.key !== key) : [];
+    return { ...dj, aliases: this.aliasesOf(key), matches };
   }
 
   /** Keys of devices that can be steered through the Pi (have a MAC, not hidden): the

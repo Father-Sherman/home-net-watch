@@ -67,6 +67,9 @@ export class DeviceResolver {
   constructor(
     private readonly onMacLearned: (ip: string, mac: string) => void,
     private readonly arp: () => Promise<string> = runArp,
+    // Maps a device's MAC to the named device it's been linked to, so a rotated address is
+    // attributed to the same device. Identity is by MAC; the returned key may be a different MAC.
+    private readonly canonical: (mac: string) => string = (m) => m,
   ) {}
 
   resolve(ip: string): Resolved {
@@ -75,7 +78,7 @@ export class DeviceResolver {
     if (mac) {
       // Re-check now and then: the router may have handed this address to a different device.
       this.requestRefresh(60_000);
-      return { key: mac, mac };
+      return { key: this.canonical(mac), mac };
     }
     this.requestRefresh();
     return { key: `ip:${ip}`, mac: null };

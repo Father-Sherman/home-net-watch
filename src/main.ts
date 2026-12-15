@@ -19,10 +19,17 @@ import { ShaperController, enrollmentStatus } from './shaper';
 import { BandwidthMonitor } from './bandwidth';
 
 const store = new Store(config.dbPath);
-const devices = new DeviceResolver((ip, mac) => {
-  store.mergeDevice(ip, mac);
-  reloadBlocking();
-});
+// One named device can own several addresses: a rotated/linked address (MAC) maps to the device
+// it belongs to, so its lookups keep the right name, rules and limits. Refreshed in reloadBlocking().
+let aliases = store.deviceAliases();
+const devices = new DeviceResolver(
+  (ip, mac) => {
+    store.mergeDevice(ip, mac);
+    reloadBlocking();
+  },
+  undefined,
+  (mac) => aliases[mac] ?? mac,
+);
 
 // Blocking rules and settings are kept in memory and reloaded whenever they change.
 const lists = config.lists.defs.map((d) => new BlockList(d, config.lists.dir));
@@ -101,14 +108,24 @@ function shaperStatus() {
 function reloadBlocking() {
   blockRules = store.blockRules();
   blockSettings = store.blockSettings();
+  aliases = store.deviceAliases();
   store.flush();
   limitWatch.refresh();
   studyWatch.refresh();
   studyLockWatch.refresh();
   syncShaper();
 }
+
+// Recognize devices that changed address: an unnamed address whose router name uniquely matches a
+// named device is folded into it automatically (identical-model phones stay ambiguous — handled in the UI).
+function runAutoMatch() {
+  for (const m of store.autoMatches()) {
+    if (store.linkDevice(m.from, m.to).ok) console.log(`Device: recognized "${m.label}" at a new address (${m.from}).`);
+  }
+  aliases = store.deviceAliases();
+}
 reloadBlocking();
-setInterval(() => { store.flush(); limitWatch.refresh(); studyWatch.refresh(); studyLockWatch.refresh(); }, 60_000);
+setInterval(() => { store.flush(); limitWatch.refresh(); studyWatch.refresh(); studyLockWatch.refresh(); runAutoMatch(); }, 60_000);
 // Record of times the Pi was off, unplugged, or Home Net Watch was stopped (shown on the dashboard).
 const uptime = new UptimeWatch(store, systemEnv());
 const info: ServerInfo = { dnsListening: false, dnsError: null, upstreams: config.upstreams, startedAt: Date.now(), platform: process.platform, uptime,
@@ -231,7 +248,7 @@ const timers = [
   setInterval(() => store.flush(), 1000),
   setInterval(() => devices.refresh(), 60_000),
   setInterval(() => store.prune(config.retentionDays), 6 * 3600_000),
-  ...(routerSync ? [setInterval(() => void routerSync.sync(), config.router.syncMinutes * 60_000)] : []),
+  ...(routerSync ? [setInterval(() => void routerSync.sync().then(runAutoMatch), config.router.syncMinutes * 60_000)] : []),
   setInterval(() => void refreshLists(), 6 * 3600_000), // checks age; downloads only when a week old
   setInterval(() => uptime.tick(), 60_000),
   // Keep the shaper's config in step with devices' current addresses.
@@ -242,6 +259,7 @@ uptime.tick();
 void routerSync?.sync().then((r) => {
   if (r.ok) console.log(`Router: read ${r.devices} active devices.`);
   else if (r.error) console.log(`Router: ${r.error}`);
+  runAutoMatch();
 });
 store.prune(config.retentionDays);
 const reclassified = store.reclassify(classify);

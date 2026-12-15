@@ -253,5 +253,14 @@ main.login .error { color: var(--bad); margin: 0; }
 .rule-sites > summary:hover { color: var(--accent); }
 .rule-sites[open] > summary { color: var(--text); }
 
+/* "Same device as…" one-tap suggestions for a device that changed address */
+.match-suggest { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0 2px; font-size: 13px; color: var(--muted); }
+.match-btn { background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent); border-radius: 999px; padding: 3px 12px; cursor: pointer; font-size: 13px; font-weight: 600; }
+.match-btn:hover { background: var(--accent); color: #fff; }
+.match-btn:disabled { opacity: .5; cursor: default; }
+.match-btn.ghost { background: transparent; color: var(--muted); border-color: var(--line); font-weight: 400; }
+.match-btn.ghost:hover { background: var(--muted); color: #fff; }
+.match-panel { border-left: 3px solid var(--accent); }
+
 /* Anything marked hidden stays hidden, even with a layout class like .row */
 [hidden] { display: none !important; }

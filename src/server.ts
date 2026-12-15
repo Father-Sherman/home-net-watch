@@ -313,6 +313,25 @@ export function createHandler(
           onBlockingChanged();
           return send(res, 200, { study: deviceStudy(store, key) });
         }
+        // Device identity: attach this address to a named device (so its name/history/rules follow it), or detach it.
+        const linkMatch = p.match(/^\/api\/devices\/([^/]+)\/link$/);
+        if (linkMatch && req.method === 'POST') {
+          const key = decodeURIComponent(linkMatch[1]);
+          if (!store.device(key)) return send(res, 404, { error: 'not found' });
+          const b = await readJson(req);
+          if (typeof b.to !== 'string' || !store.device(b.to)) return send(res, 400, { error: 'pick a device to link to' });
+          const r = store.linkDevice(key, b.to);
+          if (!r.ok) return send(res, 400, { error: r.error ?? 'could not link' });
+          onBlockingChanged();
+          return send(res, 200, { ok: true, device: store.device(store.canonicalKey(b.to)) });
+        }
+        const unlinkMatch = p.match(/^\/api\/devices\/([^/]+)\/unlink$/);
+        if (unlinkMatch && req.method === 'POST') {
+          const key = decodeURIComponent(unlinkMatch[1]);
+          const ok = store.unlinkDevice(key);
+          if (ok) onBlockingChanged();
+          return send(res, ok ? 200 : 404, ok ? { ok: true } : { error: 'not linked' });
+        }
         const devMatch = p.match(/^\/api\/devices\/([^/]+)(\/activity)?$/);
         if (devMatch) {
           const key = decodeURIComponent(devMatch[1]);
