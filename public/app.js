@@ -554,7 +554,7 @@ function studyHtml(st, isToday) {
       (churchofjesuschrist.org and Gospel Library) today. Scripture pages and videos always work. Resets at midnight.</p>
     ${progress}
     <form id="studyTarget" class="row" style="margin-top:10px">
-      <label>Study target (minutes) <input type="number" id="studyMinutes" min="1" max="600" step="5" value="${st.required}" style="width:5em"></label>
+      <label>Study target (minutes) <input type="number" id="studyMinutes" min="1" max="600" step="1" value="${st.required}" style="width:5em"></label>
       <button type="submit">Save</button>
     </form>
   </div>`;
@@ -580,7 +580,7 @@ function studyLockHtml(sl, named, devName) {
     <div class="chips">${named.map((d) => `
       <label class="chip" style="cursor:pointer"><input type="checkbox" data-sl="${esc(d.key)}" ${lock.devices.includes(d.key) ? 'checked' : ''}> ${esc(d.name)}</label>`).join('') || '<span class="small">No devices yet.</span>'}</div>`;
   const target = `<form id="slTarget" class="row" style="margin-top:12px">
-      <label>Study needed (minutes) <input type="number" id="slMinutes" min="1" max="600" step="5" value="${st.required}" style="width:5em"></label>
+      <label>Study needed (minutes) <input type="number" id="slMinutes" min="1" max="600" step="1" value="${st.required}" style="width:5em"></label>
       <button type="submit">Save</button></form>`;
   if (!lock.on) {
     return `<div class="panel study-panel">${head}${intro}${sourceSel}${group}${target}</div>`;
