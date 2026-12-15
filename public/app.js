@@ -381,9 +381,15 @@ async function deviceView(key, params) {
     const sh = await api('/api/shaper');
     if (sh.available) { suspended = !!sh.settings.devices[key]?.suspended; suspendable = key !== 'this-pc' && !String(key).startsWith('ip:') && !!d.mac; }
   } catch { /* shaper not available here */ }
-  // Other named devices, for the manual "this is the same device as…" linker.
-  let named = [];
-  try { named = (await api('/api/devices')).devices.filter((x) => x.label && !x.hidden && x.key !== key); } catch { /* ignore */ }
+  // Device list (for the "same device as…" linker and the study-lock group) and the household study lock.
+  let allDevices = [], slData = null;
+  try { allDevices = (await api('/api/devices')).devices; } catch { /* ignore */ }
+  try { slData = await api('/api/studylock'); } catch { /* ignore */ }
+  const named = allDevices.filter((x) => x.label && !x.hidden && x.key !== key);
+  const lockDevices = allDevices
+    .filter((x) => (!x.hidden || x.label) && x.key !== 'this-pc' && !String(x.key).startsWith('ip:'))
+    .map((x) => ({ key: x.key, name: x.label ?? x.routerName ?? x.key }));
+  const slDevName = (k) => lockDevices.find((x) => x.key === k)?.name ?? allDevices.find((x) => x.key === k)?.label ?? 'a device';
   const identityHtml = `
     ${!d.label && d.matches?.length ? `<div class="panel match-panel" style="margin:12px 0">
       <strong>Is this one of your devices?</strong>
@@ -415,6 +421,7 @@ async function deviceView(key, params) {
 
     ${approvedHtml(data.approved, data.notApproved)}
     ${studyHtml(data.study, isToday)}
+    ${studyLockDeviceHtml(slData, key, d.label ?? d.routerName ?? 'this device', lockDevices, slDevName)}
     ${limitsHtml(data.limits, isToday)}
 
     ${calendarHtml(data.days, (dt) => link(dt), isoDate(day))}
@@ -567,6 +574,19 @@ async function deviceView(key, params) {
     for (const a of d.aliases) await api(`/api/devices/${encodeURIComponent(a)}/unlink`, { method: 'POST' });
     deviceView(key, params);
   });
+  // Household study lock, run from the study device's page.
+  const saveLock = async (patch) => { await api('/api/studylock', { method: 'PUT', body: JSON.stringify(patch) }); deviceView(key, params); };
+  const checkedLock = () => [...view.querySelectorAll('[data-sl]:checked')].map((x) => x.dataset.sl);
+  view.querySelector('#slOn')?.addEventListener('change', (e) => {
+    if (e.target.checked) saveLock({ on: true, source: key, minutes: parseInt(view.querySelector('#slMinutes').value, 10) || 30, devices: checkedLock() });
+    else saveLock({ on: false });
+  });
+  view.querySelectorAll('[data-sl]').forEach((cb) => cb.addEventListener('change', () => saveLock({ source: key, devices: checkedLock() })));
+  view.querySelector('#slTarget')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const n = parseInt(view.querySelector('#slMinutes').value, 10);
+    if (n > 0) saveLock({ source: key, minutes: n });
+  });
   view.querySelector('#date').addEventListener('change', (e) => { if (e.target.value) location.hash = link(new Date(e.target.value + 'T00:00')); });
   view.querySelector('#bg').addEventListener('change', (e) => { location.hash = link(day, e.target.checked); });
   view.querySelectorAll('[data-site]').forEach((tr) => tr.addEventListener('click', (e) => {
@@ -604,48 +624,58 @@ function studyHtml(st, isToday) {
 }
 
 /**
- * The household "study lock" panel on the Blocking page: one device's scripture study brings a
- * whole group of devices online. `sl` is { lock, status } from /api/studylock.
+ * The household "study lock" panel, shown on a device's own page: when THIS device hasn't done its
+ * daily scripture study, the devices it names are held offline (church sites excepted) until it does.
+ * The control lives on the study device's page; other devices' pages just point back to it.
+ * `sl` is { lock, status } from /api/studylock; `devs` are the lockable devices {key,name}.
  */
-function studyLockHtml(sl, named, devName) {
+function studyLockDeviceHtml(sl, thisKey, thisName, devs, devNm) {
+  if (thisKey === 'this-pc' || String(thisKey).startsWith('ip:')) return '';
   const lock = sl?.lock ?? { on: false, minutes: 30, source: null, devices: [] };
   const st = sl?.status ?? { on: false, required: lock.minutes, studied: 0, earned: false };
-  const head = `<label class="toggle"><input type="checkbox" id="slOn" ${lock.on ? 'checked' : ''}> <strong>Study lock</strong></label>`;
-  const intro = `<p class="small">Pick one <em>study device</em> and a group of devices to lock. The locked devices stay offline —
-    only the Church's scripture sites load — until the study device finishes its daily scripture study. Then the whole group
-    comes online until midnight. Scripture sites always work, so study is always possible.</p>`;
-  const sourceSel = `<div class="row" style="margin-top:10px">
-    <label>Study device
-      <select id="slSource"><option value="">— pick one —</option>
-        ${named.map((d) => `<option value="${esc(d.key)}" ${d.key === lock.source ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}
-      </select></label></div>`;
-  const group = `<p class="small" style="margin:12px 0 4px">Keep these devices offline until then:</p>
-    <div class="chips">${named.map((d) => `
-      <label class="chip" style="cursor:pointer"><input type="checkbox" data-sl="${esc(d.key)}" ${lock.devices.includes(d.key) ? 'checked' : ''}> ${esc(d.name)}</label>`).join('') || '<span class="small">No devices yet.</span>'}</div>`;
+  const isSource = lock.source === thisKey;
+
+  // The lock is run by a different device: point back to it, don't offer controls here.
+  if (lock.on && !isSource) {
+    const who = devNm(lock.source);
+    const here = lock.devices.includes(thisKey);
+    return `<div class="panel study-panel">
+      <strong>Scripture study lock</strong>
+      <p class="small">${here
+        ? `🔒 This device is held offline until <strong>${esc(who)}</strong> does its daily scripture study (the Church's scripture sites still work).`
+        : `Run by <strong>${esc(who)}</strong>'s scripture study — this device isn't in the locked group.`}
+        Manage it on <a href="#/device/${encodeURIComponent(lock.source)}">${esc(who)}'s page</a>.</p></div>`;
+  }
+
+  const head = `<label class="toggle"><input type="checkbox" id="slOn" ${lock.on && isSource ? 'checked' : ''}> <strong>Scripture study lock</strong></label>`;
+  const intro = `<p class="small">When <strong>${esc(thisName)}</strong> hasn't done its daily scripture study, hold the devices below offline —
+    only the Church's scripture sites load — until it finishes. Then they all come online until midnight. Resets at midnight.</p>`;
+  const group = `<p class="small" style="margin:12px 0 4px">Hold these devices offline until then:</p>
+    <div class="chips">${devs.map((x) => `
+      <label class="chip" style="cursor:pointer"><input type="checkbox" data-sl="${esc(x.key)}" ${lock.devices.includes(x.key) ? 'checked' : ''}> ${esc(x.name)}${x.key === thisKey ? ' (this device)' : ''}</label>`).join('') || '<span class="small">No devices yet.</span>'}</div>`;
   const target = `<form id="slTarget" class="row" style="margin-top:12px">
       <label>Study needed (minutes) <input type="number" id="slMinutes" min="1" max="600" step="1" value="${st.required}" style="width:5em"></label>
       <button type="submit">Save</button></form>`;
-  if (!lock.on) {
-    return `<div class="panel study-panel">${head}${intro}${sourceSel}${group}${target}</div>`;
+  if (!lock.on || !isSource) {
+    return `<div class="panel study-panel">${head}${intro}${group}${target}</div>`;
   }
-  // On: show the live state. If it isn't actually in force, say what's missing.
+  // On, with this device as the study device: show the live state.
   let statusLine;
   if (!st.on) {
-    statusLine = `<p class="small" style="color:var(--bad);margin:10px 0 0">Not active yet — pick a study device and at least one device to lock.</p>`;
+    statusLine = `<p class="small" style="color:var(--bad);margin:10px 0 0">Not active yet — tick at least one device to hold offline.</p>`;
   } else {
-    const who = devName(lock.source);
     const pct = Math.min(100, Math.round((st.studied / Math.max(1, st.required)) * 100));
-    const locked = lock.devices.map((k) => devName(k)).join(', ');
+    const locked = lock.devices.map((k) => devNm(k)).join(', ');
     statusLine = `<div class="limit-row${st.earned ? ' earned' : ''}" style="margin-top:12px">
-        <div class="row"><span><strong>${esc(who)}'s study today</strong></span><span class="spacer"></span>
+        <div class="row"><span><strong>Study today</strong></span><span class="spacer"></span>
           <span class="small">${st.earned ? '<strong>group online ✓</strong> · ' : ''}${st.studied} of ${st.required} min</span></div>
         <div class="limit-bar"><div style="width:${pct}%"></div></div>
         <p class="small" style="margin:6px 0 0">${st.earned
           ? `${esc(locked)} are online for the rest of today.`
-          : `${esc(locked)} can reach only the scripture sites until ${esc(who)} finishes ${st.required} minutes of study.`}</p>
+          : `${esc(locked)} can reach only the scripture sites until this device finishes ${st.required} minutes of study.`}</p>
       </div>`;
   }
-  return `<div class="panel study-panel on${st.earned ? ' done' : ''}">${head}${intro}${sourceSel}${group}${target}${statusLine}</div>`;
+  return `<div class="panel study-panel on${st.earned ? ' done' : ''}">${head}${intro}${group}${target}${statusLine}</div>`;
 }
 
 /** Today's daily time limits for this device, with a bar and "+15 min today". */
@@ -923,13 +953,12 @@ function describeRule(r, devName) {
 }
 
 async function blockingView(params) {
-  const [{ settings, rules, apps, lists, limits }, { devices }, slData] = await Promise.all([api('/api/blocking'), api('/api/devices'), api('/api/studylock')]);
+  const [{ settings, rules, apps, lists, limits }, { devices }] = await Promise.all([api('/api/blocking'), api('/api/devices')]);
   const named = devices.filter((d) => !d.hidden || d.label).map((d) => ({ key: d.key, name: d.label ?? d.routerName ?? (d.ip ? `Unnamed (${d.ip})` : d.key) }));
   const devName = (k) => named.find((d) => d.key === k)?.name ?? devices.find((d) => d.key === k)?.label ?? 'a removed device';
   const pre = { type: params.get('type') ?? 'app', target: params.get('target') ?? '', device: params.get('device') ?? '' };
 
   const save = async (patch) => { await api('/api/blocking/settings', { method: 'PUT', body: JSON.stringify(patch) }); blockingView(params); };
-  const saveLock = async (patch) => { await api('/api/studylock', { method: 'PUT', body: JSON.stringify(patch) }); blockingView(params); };
   const ruleRow = (r) => `
         <tr>
           <td><label class="toggle"><input type="checkbox" data-enable="${r.id}" ${r.enabled ? 'checked' : ''} title="On/off"></label></td>
@@ -982,9 +1011,6 @@ async function blockingView(params) {
         iCloud Private Relay hides browsing. This uses the official signal both honor to stay off on your network.</span></label>
       <p class="small">Doesn't stop VPN apps or Android "Private DNS" set by hand. The watch list words <code>vpn</code> and <code>proxy</code> help spot those.</p>
     </div>
-
-    <h2>Study lock</h2>
-    ${studyLockHtml(slData, named, devName)}
 
     <h2>Block rules</h2>
     <div class="panel" style="padding:4px 6px">
@@ -1082,16 +1108,6 @@ async function blockingView(params) {
   view.querySelectorAll('[data-exempt]').forEach((cb) => cb.addEventListener('change', () => {
     save({ exempt: [...view.querySelectorAll('[data-exempt]:checked')].map((x) => x.dataset.exempt) });
   }));
-  view.querySelector('#slOn')?.addEventListener('change', (e) => saveLock({ on: e.target.checked }));
-  view.querySelector('#slSource')?.addEventListener('change', (e) => saveLock({ source: e.target.value || null }));
-  view.querySelectorAll('[data-sl]').forEach((cb) => cb.addEventListener('change', () => {
-    saveLock({ devices: [...view.querySelectorAll('[data-sl]:checked')].map((x) => x.dataset.sl) });
-  }));
-  view.querySelector('#slTarget')?.addEventListener('submit', (e) => {
-    e.preventDefault();
-    const n = parseInt(view.querySelector('#slMinutes').value, 10);
-    if (n > 0) saveLock({ minutes: n });
-  });
   view.querySelectorAll('[data-enable]').forEach((cb) => cb.addEventListener('change', async () => {
     await api(`/api/blocking/rules/${cb.dataset.enable}`, { method: 'PATCH', body: JSON.stringify({ enabled: cb.checked }) });
     blockingView(params);
