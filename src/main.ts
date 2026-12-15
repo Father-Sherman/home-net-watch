@@ -64,6 +64,7 @@ const studyWatch = new StudyWatch({
 // Household "study lock": one device's scripture study brings a group of devices online.
 const studyLockWatch = new StudyLockWatch({
   studyLock: () => blockSettings.studyLock ?? DEFAULT_STUDY_LOCK,
+  studyGates: () => blockSettings.studyGate ?? {},
   studyHits: (from) => store.studyHits(from),
 });
 

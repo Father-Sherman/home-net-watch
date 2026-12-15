@@ -421,7 +421,7 @@ async function deviceView(key, params) {
 
     ${approvedHtml(data.approved, data.notApproved)}
     ${studyHtml(data.study, isToday)}
-    ${studyLockDeviceHtml(slData, key, d.label ?? d.routerName ?? 'this device', lockDevices, slDevName)}
+    ${studyLockDeviceHtml(slData, key, d.label ?? d.routerName ?? 'this device', lockDevices, slDevName, data.study)}
     ${limitsHtml(data.limits, isToday)}
 
     ${calendarHtml(data.days, (dt) => link(dt), isoDate(day))}
@@ -578,14 +578,15 @@ async function deviceView(key, params) {
   const saveLock = async (patch) => { await api('/api/studylock', { method: 'PUT', body: JSON.stringify(patch) }); deviceView(key, params); };
   const checkedLock = () => [...view.querySelectorAll('[data-sl]:checked')].map((x) => x.dataset.sl);
   view.querySelector('#slOn')?.addEventListener('change', (e) => {
-    if (e.target.checked) saveLock({ on: true, source: key, minutes: parseInt(view.querySelector('#slMinutes').value, 10) || 30, devices: checkedLock() });
+    if (e.target.checked) saveLock({ on: true, source: key, devices: checkedLock() });
     else saveLock({ on: false });
   });
   view.querySelectorAll('[data-sl]').forEach((cb) => cb.addEventListener('change', () => saveLock({ source: key, devices: checkedLock() })));
-  view.querySelector('#slTarget')?.addEventListener('submit', (e) => {
+  // The lock's daily goal is this device's study target: save it through the study-gate setting (one shared number).
+  view.querySelector('#slTarget')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const n = parseInt(view.querySelector('#slMinutes').value, 10);
-    if (n > 0) saveLock({ source: key, minutes: n });
+    if (n > 0) { await api(`/api/devices/${encodeURIComponent(key)}/study`, { method: 'PUT', body: JSON.stringify({ minutes: n }) }); deviceView(key, params); }
   });
   view.querySelector('#date').addEventListener('change', (e) => { if (e.target.value) location.hash = link(new Date(e.target.value + 'T00:00')); });
   view.querySelector('#bg').addEventListener('change', (e) => { location.hash = link(day, e.target.checked); });
@@ -617,9 +618,10 @@ function studyHtml(st, isToday) {
       (churchofjesuschrist.org and Gospel Library) today. Scripture pages and videos always work. Resets at midnight.</p>
     ${progress}
     <form id="studyTarget" class="row" style="margin-top:10px">
-      <label>Study target (minutes) <input type="number" id="studyMinutes" min="1" max="600" step="1" value="${st.required}" style="width:5em"></label>
+      <label>Daily scripture study (minutes) <input type="number" id="studyMinutes" min="1" max="600" step="1" value="${st.required}" style="width:5em"></label>
       <button type="submit">Save</button>
     </form>
+    <p class="small" style="margin:6px 0 0">This daily target is also used by the whole-home study lock below.</p>
   </div>`;
 }
 
@@ -629,11 +631,15 @@ function studyHtml(st, isToday) {
  * The control lives on the study device's page; other devices' pages just point back to it.
  * `sl` is { lock, status } from /api/studylock; `devs` are the lockable devices {key,name}.
  */
-function studyLockDeviceHtml(sl, thisKey, thisName, devs, devNm) {
+function studyLockDeviceHtml(sl, thisKey, thisName, devs, devNm, gate) {
   if (thisKey === 'this-pc' || String(thisKey).startsWith('ip:')) return '';
   const lock = sl?.lock ?? { on: false, minutes: 30, source: null, devices: [] };
   const st = sl?.status ?? { on: false, required: lock.minutes, studied: 0, earned: false };
   const isSource = lock.source === thisKey;
+  // One shared number: the daily goal is this device's study target (from the gate above). Only show
+  // the minutes field here when the "Study the scriptures first" gate isn't already showing one.
+  const goal = gate?.required ?? st.required;
+  const gateOn = !!gate?.on;
 
   // The lock is run by a different device: point back to it, don't offer controls here.
   if (lock.on && !isSource) {
@@ -653,8 +659,10 @@ function studyLockDeviceHtml(sl, thisKey, thisName, devs, devNm) {
   const group = `<p class="small" style="margin:12px 0 4px">Hold these devices offline until then:</p>
     <div class="chips">${devs.map((x) => `
       <label class="chip" style="cursor:pointer"><input type="checkbox" data-sl="${esc(x.key)}" ${lock.devices.includes(x.key) ? 'checked' : ''}> ${esc(x.name)}${x.key === thisKey ? ' (this device)' : ''}</label>`).join('') || '<span class="small">No devices yet.</span>'}</div>`;
-  const target = `<form id="slTarget" class="row" style="margin-top:12px">
-      <label>Study needed (minutes) <input type="number" id="slMinutes" min="1" max="600" step="1" value="${st.required}" style="width:5em"></label>
+  // The daily-minutes field lives in the gate panel when that's on; otherwise show it here (one field total).
+  const target = gateOn ? `<p class="small" style="margin:12px 0 0">Daily study goal: <strong>${goal} minutes</strong> — set in “Study the scriptures first” above.</p>`
+    : `<form id="slTarget" class="row" style="margin-top:12px">
+      <label>Daily scripture study (minutes) <input type="number" id="slMinutes" min="1" max="600" step="1" value="${goal}" style="width:5em"></label>
       <button type="submit">Save</button></form>`;
   if (!lock.on || !isSource) {
     return `<div class="panel study-panel">${head}${intro}${group}${target}</div>`;
@@ -664,15 +672,15 @@ function studyLockDeviceHtml(sl, thisKey, thisName, devs, devNm) {
   if (!st.on) {
     statusLine = `<p class="small" style="color:var(--bad);margin:10px 0 0">Not active yet — tick at least one device to hold offline.</p>`;
   } else {
-    const pct = Math.min(100, Math.round((st.studied / Math.max(1, st.required)) * 100));
+    const pct = Math.min(100, Math.round((st.studied / Math.max(1, goal)) * 100));
     const locked = lock.devices.map((k) => devNm(k)).join(', ');
     statusLine = `<div class="limit-row${st.earned ? ' earned' : ''}" style="margin-top:12px">
         <div class="row"><span><strong>Study today</strong></span><span class="spacer"></span>
-          <span class="small">${st.earned ? '<strong>group online ✓</strong> · ' : ''}${st.studied} of ${st.required} min</span></div>
+          <span class="small">${st.earned ? '<strong>group online ✓</strong> · ' : ''}${st.studied} of ${goal} min</span></div>
         <div class="limit-bar"><div style="width:${pct}%"></div></div>
         <p class="small" style="margin:6px 0 0">${st.earned
           ? `${esc(locked)} are online for the rest of today.`
-          : `${esc(locked)} can reach only the scripture sites until this device finishes ${st.required} minutes of study.`}</p>
+          : `${esc(locked)} can reach only the scripture sites until this device finishes ${goal} minutes of study.`}</p>
       </div>`;
   }
   return `<div class="panel study-panel on${st.earned ? ' done' : ''}">${head}${intro}${group}${target}${statusLine}</div>`;

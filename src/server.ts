@@ -635,8 +635,9 @@ function deviceStudy(store: Store, key: string) {
 
 /** The household study lock and today's live status (the source's study minutes, locked or not). */
 function studyLockInfo(store: Store) {
-  const lock = store.blockSettings().studyLock ?? DEFAULT_STUDY_LOCK;
-  const status = studyLockStatus({ studyLock: () => lock, studyHits: (from) => store.studyHits(from) });
+  const settings = store.blockSettings();
+  const lock = settings.studyLock ?? DEFAULT_STUDY_LOCK;
+  const status = studyLockStatus({ studyLock: () => lock, studyGates: () => settings.studyGate ?? {}, studyHits: (from) => store.studyHits(from) });
   return { lock, status };
 }
 

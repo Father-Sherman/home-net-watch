@@ -125,8 +125,8 @@ describe('StudyWatch.blocks', () => {
   });
 });
 
-function lockSource(lock: StudyLock, hits: Record<string, number[]>): StudyLockSource {
-  return { studyLock: () => lock, studyHits: () => new Map(Object.entries(hits)) };
+function lockSource(lock: StudyLock, hits: Record<string, number[]>, gates: Record<string, StudyGate> = {}): StudyLockSource {
+  return { studyLock: () => lock, studyGates: () => gates, studyHits: () => new Map(Object.entries(hits)) };
 }
 
 describe('isChurchHost (reachable even while locked, so study can happen)', () => {
@@ -163,6 +163,16 @@ describe('studyLockStatus', () => {
     const s = studyLockStatus(lockSource({ on: true, minutes: 30, source: PHONE, devices: [PC, PHONE] },
       { [PHONE]: minutes(todayStart, 5), [PC]: minutes(todayStart, 99) }), now);
     expect(s.earned).toBe(false); // PC's own study does not count
+  });
+
+  it('uses the source device\'s study-gate target as the one shared daily goal', () => {
+    // The lock's own minutes say 5, but the source phone's study target is 10 -> 10 wins,
+    // so the YouTube gate and the whole-home lock never show two different numbers.
+    const gates = { [PHONE]: { on: false, minutes: 10 } };
+    const s = studyLockStatus(lockSource({ on: true, minutes: 5, source: PHONE, devices: [PC, PHONE] },
+      { [PHONE]: minutes(todayStart, 7) }, gates), now);
+    expect(s.required).toBe(10);
+    expect(s.earned).toBe(false); // 7 min studied < 10 required
   });
 });
 

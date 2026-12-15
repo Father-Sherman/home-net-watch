@@ -82,6 +82,8 @@ export interface StudyGateSource {
 export interface StudyLockSource {
   /** The household study lock (from the blocking settings). */
   studyLock(): StudyLock;
+  /** Per-device study gates — the lock reuses the source device's target as the daily study goal. */
+  studyGates(): Record<string, StudyGate>;
   /** Times of today's foreground study-site lookups, per device, from `from` (ms). */
   studyHits(from: number): Map<string, number[]>;
 }
@@ -100,7 +102,10 @@ export interface StudyLockStatus {
 /** How much the source device has studied today and whether the locked devices are online yet. */
 export function studyLockStatus(src: StudyLockSource, now = new Date()): StudyLockStatus {
   const lock = src.studyLock();
-  const required = lock.minutes > 0 ? lock.minutes : DEFAULT_STUDY_MINUTES;
+  // One shared number: the daily goal is the source device's own study target (its study gate's
+  // minutes), so the YouTube gate and the whole-home lock never show two different numbers.
+  const gateMin = lock.source ? src.studyGates()[lock.source]?.minutes : undefined;
+  const required = gateMin && gateMin > 0 ? gateMin : lock.minutes > 0 ? lock.minutes : DEFAULT_STUDY_MINUTES;
   const on = lock.on && !!lock.source && lock.devices.length > 0;
   if (!on) return { on: false, source: lock.source, required, studied: 0, earned: false, devices: lock.devices };
   const from = new Date(now).setHours(0, 0, 0, 0);
