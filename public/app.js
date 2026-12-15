@@ -420,8 +420,7 @@ async function deviceView(key, params) {
     ${identityHtml}
 
     ${approvedHtml(data.approved, data.notApproved)}
-    ${studyHtml(data.study, isToday)}
-    ${studyLockDeviceHtml(slData, key, d.label ?? d.routerName ?? 'this device', lockDevices, slDevName, data.study)}
+    ${scriptureStudyHtml(data.study, slData, key, lockDevices, slDevName, isToday)}
     ${limitsHtml(data.limits, isToday)}
 
     ${calendarHtml(data.days, (dt) => link(dt), isoDate(day))}
@@ -582,12 +581,6 @@ async function deviceView(key, params) {
     else saveLock({ on: false });
   });
   view.querySelectorAll('[data-sl]').forEach((cb) => cb.addEventListener('change', () => saveLock({ source: key, devices: checkedLock() })));
-  // The lock's daily goal is this device's study target: save it through the study-gate setting (one shared number).
-  view.querySelector('#slTarget')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const n = parseInt(view.querySelector('#slMinutes').value, 10);
-    if (n > 0) { await api(`/api/devices/${encodeURIComponent(key)}/study`, { method: 'PUT', body: JSON.stringify({ minutes: n }) }); deviceView(key, params); }
-  });
   view.querySelector('#date').addEventListener('change', (e) => { if (e.target.value) location.hash = link(new Date(e.target.value + 'T00:00')); });
   view.querySelector('#bg').addEventListener('change', (e) => { location.hash = link(day, e.target.checked); });
   view.querySelectorAll('[data-site]').forEach((tr) => tr.addEventListener('click', (e) => {
@@ -597,93 +590,81 @@ async function deviceView(key, params) {
   }));
 }
 
-/** The "Study the scriptures first" panel on a device's page: gate YouTube behind daily scripture study. */
-function studyHtml(st, isToday) {
-  if (!st) return '';
-  const head = `<label class="toggle"><input type="checkbox" id="studyOn" ${st.on ? 'checked' : ''}> <strong>Study the scriptures first</strong></label>`;
-  if (!st.on) {
-    return `<div class="panel study-panel">${head}
-      <p class="small">Turn this on and YouTube stays blocked on this device until some scripture study is done each day. The Church's scripture sites always work.</p></div>`;
-  }
-  const pct = Math.min(100, Math.round((st.studied / Math.max(1, st.required)) * 100));
-  const progress = !isToday ? '' : `
-    <div class="limit-row${st.earned ? ' earned' : ''}">
-      <div class="row"><span><strong>Study today</strong></span><span class="spacer"></span>
-        <span class="small">${st.earned ? '<strong>YouTube unlocked ✓</strong> · ' : ''}${st.studied} of ${st.required} min</span></div>
-      <div class="limit-bar"><div style="width:${pct}%"></div></div>
-      ${st.earned ? '' : '<p class="small" style="margin:6px 0 0">YouTube is locked until the bar is full.</p>'}
-    </div>`;
-  return `<div class="panel study-panel on${st.earned ? ' done' : ''}">${head}
-    <p class="small">YouTube stays blocked on this device until ${st.required} minutes of study on the Church's scripture sites
-      (churchofjesuschrist.org and Gospel Library) today. Scripture pages and videos always work. Resets at midnight.</p>
-    ${progress}
-    <form id="studyTarget" class="row" style="margin-top:10px">
-      <label>Daily scripture study (minutes) <input type="number" id="studyMinutes" min="1" max="600" step="1" value="${st.required}" style="width:5em"></label>
-      <button type="submit">Save</button>
-    </form>
-    <p class="small" style="margin:6px 0 0">This daily target is also used by the whole-home study lock below.</p>
-  </div>`;
-}
-
 /**
- * The household "study lock" panel, shown on a device's own page: when THIS device hasn't done its
- * daily scripture study, the devices it names are held offline (church sites excepted) until it does.
- * The control lives on the study device's page; other devices' pages just point back to it.
- * `sl` is { lock, status } from /api/studylock; `devs` are the lockable devices {key,name}.
+ * The "Scripture study" card on a device's page: one daily study target, and the consequence(s) when
+ * this device hasn't met it today — block YouTube on this device, and/or hold a chosen group of
+ * devices offline (the household lock, with this device as its source). One shared target drives both.
+ * `st` is data.study (this device's gate + today's study); `sl` is { lock, status } from /api/studylock.
  */
-function studyLockDeviceHtml(sl, thisKey, thisName, devs, devNm, gate) {
-  if (thisKey === 'this-pc' || String(thisKey).startsWith('ip:')) return '';
+function scriptureStudyHtml(st, sl, thisKey, devs, devNm, isToday) {
+  if (!st) return '';
+  const canLock = thisKey !== 'this-pc' && !String(thisKey).startsWith('ip:');
   const lock = sl?.lock ?? { on: false, minutes: 30, source: null, devices: [] };
-  const st = sl?.status ?? { on: false, required: lock.minutes, studied: 0, earned: false };
+  const lst = sl?.status ?? { on: false, studied: 0, earned: false };
   const isSource = lock.source === thisKey;
-  // One shared number: the daily goal is this device's study target (from the gate above). Only show
-  // the minutes field here when the "Study the scriptures first" gate isn't already showing one.
-  const goal = gate?.required ?? st.required;
-  const gateOn = !!gate?.on;
+  const otherLock = lock.on && !isSource;           // the lock is run by a different device
+  const target = st.required;
+  const studied = st.studied;
+  const earned = studied >= target;
 
-  // The lock is run by a different device: point back to it, don't offer controls here.
-  if (lock.on && !isSource) {
-    const who = devNm(lock.source);
-    const here = lock.devices.includes(thisKey);
-    return `<div class="panel study-panel">
-      <strong>Scripture study lock</strong>
-      <p class="small">${here
-        ? `🔒 This device is held offline until <strong>${esc(who)}</strong> does its daily scripture study (the Church's scripture sites still work).`
-        : `Run by <strong>${esc(who)}</strong>'s scripture study — this device isn't in the locked group.`}
-        Manage it on <a href="#/device/${encodeURIComponent(lock.source)}">${esc(who)}'s page</a>.</p></div>`;
-  }
-
-  const head = `<label class="toggle"><input type="checkbox" id="slOn" ${lock.on && isSource ? 'checked' : ''}> <strong>Scripture study lock</strong></label>`;
-  const intro = `<p class="small">When <strong>${esc(thisName)}</strong> hasn't done its daily scripture study, hold the devices below offline —
-    only the Church's scripture sites load — until it finishes. Then they all come online until midnight. Resets at midnight.</p>`;
-  const group = `<p class="small" style="margin:12px 0 4px">Hold these devices offline until then:</p>
-    <div class="chips">${devs.map((x) => `
-      <label class="chip" style="cursor:pointer"><input type="checkbox" data-sl="${esc(x.key)}" ${lock.devices.includes(x.key) ? 'checked' : ''}> ${esc(x.name)}${x.key === thisKey ? ' (this device)' : ''}</label>`).join('') || '<span class="small">No devices yet.</span>'}</div>`;
-  // The daily-minutes field lives in the gate panel when that's on; otherwise show it here (one field total).
-  const target = gateOn ? `<p class="small" style="margin:12px 0 0">Daily study goal: <strong>${goal} minutes</strong> — set in “Study the scriptures first” above.</p>`
-    : `<form id="slTarget" class="row" style="margin-top:12px">
-      <label>Daily scripture study (minutes) <input type="number" id="slMinutes" min="1" max="600" step="1" value="${goal}" style="width:5em"></label>
+  // One shared, always-editable target.
+  const targetForm = `<form id="studyTarget" class="row" style="margin-top:10px">
+      <label>Daily study target (minutes) <input type="number" id="studyMinutes" min="1" max="600" step="1" value="${target}" style="width:5em"></label>
       <button type="submit">Save</button></form>`;
-  if (!lock.on || !isSource) {
-    return `<div class="panel study-panel">${head}${intro}${group}${target}</div>`;
+
+  // Consequence 1: block YouTube on this device.
+  const youtube = `<label class="toggle" style="margin-top:12px"><input type="checkbox" id="studyOn" ${st.on ? 'checked' : ''}> Block YouTube on this device</label>`;
+
+  // Consequence 2: hold a group of devices offline. Only the lock's own source device controls it here.
+  let holdGroup = '';
+  if (canLock && !otherLock) {
+    const slOn = lock.on && isSource;
+    const chips = slOn ? `<div class="chips" style="margin-top:6px">${devs.map((x) => `
+        <label class="chip" style="cursor:pointer"><input type="checkbox" data-sl="${esc(x.key)}" ${lock.devices.includes(x.key) ? 'checked' : ''}> ${esc(x.name)}${x.key === thisKey ? ' (this device)' : ''}</label>`).join('') || '<span class="small">No other devices yet.</span>'}</div>` : '';
+    holdGroup = `<label class="toggle" style="margin-top:10px"><input type="checkbox" id="slOn" ${slOn ? 'checked' : ''}> Hold other devices offline (scripture sites only)</label>${chips}`;
+  } else if (canLock && otherLock) {
+    const who = devNm(lock.source);
+    holdGroup = `<p class="small" style="margin-top:10px">Hold other devices offline — run by <a href="#/device/${encodeURIComponent(lock.source)}">${esc(who)}</a>'s study.</p>`;
   }
-  // On, with this device as the study device: show the live state.
-  let statusLine;
-  if (!st.on) {
-    statusLine = `<p class="small" style="color:var(--bad);margin:10px 0 0">Not active yet — tick at least one device to hold offline.</p>`;
-  } else {
-    const pct = Math.min(100, Math.round((st.studied / Math.max(1, goal)) * 100));
-    const locked = lock.devices.map((k) => devNm(k)).join(', ');
-    statusLine = `<div class="limit-row${st.earned ? ' earned' : ''}" style="margin-top:12px">
-        <div class="row"><span><strong>Study today</strong></span><span class="spacer"></span>
-          <span class="small">${st.earned ? '<strong>group online ✓</strong> · ' : ''}${st.studied} of ${goal} min</span></div>
-        <div class="limit-bar"><div style="width:${pct}%"></div></div>
-        <p class="small" style="margin:6px 0 0">${st.earned
-          ? `${esc(locked)} are online for the rest of today.`
-          : `${esc(locked)} can reach only the scripture sites until this device finishes ${goal} minutes of study.`}</p>
-      </div>`;
+
+  // Shared progress (this device's study today) + what each active consequence does.
+  let status = '';
+  const lockActive = lock.on && isSource && lst.on;
+  if (isToday && (st.on || lockActive)) {
+    const pct = Math.min(100, Math.round((studied / Math.max(1, target)) * 100));
+    const lines = [];
+    if (st.on) lines.push(earned ? 'YouTube is unlocked for the rest of today.' : 'YouTube is blocked until the bar is full.');
+    if (lockActive) {
+      const locked = lock.devices.map((k) => devNm(k)).join(', ');
+      lines.push(earned ? `${esc(locked)} are online for the rest of today.` : `${esc(locked)} can reach only scripture sites until the bar is full.`);
+    }
+    status = `<div class="limit-row${earned ? ' earned' : ''}" style="margin-top:12px">
+      <div class="row"><span><strong>Studied today</strong></span><span class="spacer"></span>
+        <span class="small">${earned ? '<strong>done ✓</strong> · ' : ''}${studied} of ${target} min</span></div>
+      <div class="limit-bar"><div style="width:${pct}%"></div></div>
+      ${lines.map((l) => `<p class="small" style="margin:6px 0 0">${l}</p>`).join('')}</div>`;
+  } else if (canLock && !otherLock && lock.on && isSource && !lst.on) {
+    status = `<p class="small" style="color:var(--bad);margin:10px 0 0">Tick at least one device above to hold offline.</p>`;
   }
-  return `<div class="panel study-panel on${st.earned ? ' done' : ''}">${head}${intro}${group}${target}${statusLine}</div>`;
+
+  // If this device is itself in ANOTHER device's lock group, say so.
+  let heldNote = '';
+  if (canLock && otherLock && lock.devices.includes(thisKey)) {
+    const who = devNm(lock.source);
+    heldNote = `<p class="small" style="margin-top:10px">🔒 This device is held offline until <a href="#/device/${encodeURIComponent(lock.source)}">${esc(who)}</a> does its daily scripture study (scripture sites still work).</p>`;
+  }
+
+  const anyOn = st.on || (lock.on && isSource);
+  return `<div class="panel study-panel${anyOn ? ' on' : ''}${earned && anyOn ? ' done' : ''}">
+    <strong>Scripture study</strong>
+    <p class="small">When this device hasn't studied on the Church's scripture sites (churchofjesuschrist.org and Gospel Library) today, the options below apply. Scripture pages and videos always work. Resets at midnight.</p>
+    ${targetForm}
+    <p class="small" style="margin:14px 0 2px"><strong>When this device hasn't studied today:</strong></p>
+    ${youtube}
+    ${holdGroup}
+    ${status}
+    ${heldNote}
+  </div>`;
 }
 
 /** Today's daily time limits for this device, with a bar and "+15 min today". */
