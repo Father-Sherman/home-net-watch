@@ -326,9 +326,7 @@ function deviceCard(d) {
         ${d.blockedToday ? `<span class="chip flag">${d.blockedToday} blocked today</span>` : ''}
       </div>
       <div class="actions">
-        <a class="btn" href="#/device/${encodeURIComponent(d.key)}">See activity</a>
         <button data-rename="${esc(d.key)}">${name ? 'Rename' : 'Name it'}</button>
-        ${d.suspendable ? `<button class="${d.suspended ? 'primary' : 'danger'}" data-suspend="${esc(d.key)}" data-on="${d.suspended ? 1 : 0}" title="${d.suspended ? 'Turn this device\'s internet back on' : 'Cut this device off the internet until you resume it'}">${d.suspended ? 'Resume internet' : 'Suspend internet'}</button>` : ''}
         <button class="link" data-hide="${esc(d.key)}" title="Hide devices you don't care about, like smart plugs">${d.hidden ? 'Unhide' : 'Hide'}</button>
       </div>
     </div>`;
@@ -369,6 +367,12 @@ async function deviceView(key, params) {
   const bg = params.get('background') === '1';
   const data = await api(`/api/devices/${encodeURIComponent(key)}/activity?date=${date}&background=${bg ? 1 : 0}`);
   const d = data.device;
+  // Whether this device can be cut off the internet, and whether it currently is (from the shaper).
+  let suspendable = false, suspended = false;
+  try {
+    const sh = await api('/api/shaper');
+    if (sh.available) { suspended = !!sh.settings.devices[key]?.suspended; suspendable = key !== 'this-pc' && !String(key).startsWith('ip:') && !!d.mac; }
+  } catch { /* shaper not available here */ }
   const day = new Date(data.from);
   const prev = new Date(day); prev.setDate(prev.getDate() - 1);
   const next = new Date(day); next.setDate(next.getDate() + 1);
@@ -381,7 +385,9 @@ async function deviceView(key, params) {
     <div class="row">
       <h1>${esc(d.label ?? d.routerName ?? 'Unnamed device')}</h1>
       <button id="rename">${d.label ? 'Rename' : 'Name it'}</button>
+      ${suspendable ? `<button id="suspend" class="${suspended ? 'primary' : 'danger'}" data-on="${suspended ? 1 : 0}" title="${suspended ? 'Turn this device\'s internet back on' : 'Cut this device off the internet until you resume it'}">${suspended ? 'Resume internet' : 'Suspend internet'}</button>` : ''}
     </div>
+    ${suspended ? '<p class="sub" style="color:var(--warn);margin-top:-6px">⏸ Internet is paused for this device.</p>' : ''}
     <p class="sub">${esc(deviceSubtitle(d))} · first seen ${when(d.firstSeen)}</p>
 
     ${approvedHtml(data.approved, data.notApproved)}
@@ -509,6 +515,12 @@ async function deviceView(key, params) {
   view.querySelectorAll('[data-unallow]').forEach((b) => b.addEventListener('click', () => {
     if (confirm(`Stop allowing ${b.dataset.unallow} on this device?`)) setApproved({ remove: b.dataset.unallow }, b);
   }));
+  view.querySelector('#suspend')?.addEventListener('click', async (e) => {
+    const b = e.currentTarget; const on = b.dataset.on === '1';
+    b.disabled = true; b.textContent = on ? 'Resuming…' : 'Suspending…';
+    await api(`/api/devices/${encodeURIComponent(key)}/shaper`, { method: 'PUT', body: JSON.stringify({ suspended: !on }) });
+    deviceView(key, params);
+  });
   view.querySelector('#rename').addEventListener('click', async () => {
     if (await renameDevice(key, d.label ?? d.routerName, d.routerName ? `The router calls it "${d.routerName}".` : '')) route();
   });
