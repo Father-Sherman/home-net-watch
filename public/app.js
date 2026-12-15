@@ -4,6 +4,24 @@ const view = document.getElementById('view');
 const statusEl = document.getElementById('status');
 const downtimeEl = document.getElementById('downtime');
 
+// Light up a form's Save button while it holds edits that haven't been saved. Delegated on the view
+// container so it keeps working across every re-render. Compares each field to its rendered value, so
+// typing a change back to the original clears the highlight again.
+function fieldEdited(f) {
+  if (f.type === 'checkbox' || f.type === 'radio') return f.checked !== f.defaultChecked;
+  if (f.tagName === 'SELECT') return [...f.options].some((o) => o.selected !== o.defaultSelected);
+  return f.value !== f.defaultValue;
+}
+function refreshSaveButton(target) {
+  const form = target.closest?.('form');
+  if (!form) return;
+  const btn = [...form.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Save');
+  if (!btn) return;
+  btn.classList.toggle('dirty', [...form.querySelectorAll('input, select, textarea')].some(fieldEdited));
+}
+view.addEventListener('input', (e) => refreshSaveButton(e.target));
+view.addEventListener('change', (e) => refreshSaveButton(e.target));
+
 // Opened from the phone or PC over the home network (https): offer a way to sign out.
 if (location.protocol === 'https:') {
   const out = document.createElement('button');

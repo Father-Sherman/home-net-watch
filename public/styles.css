@@ -109,6 +109,9 @@ button, .btn {
 }
 button:hover { border-color: var(--accent); }
 button.primary { background: var(--accent); border-color: var(--accent); color: white; }
+/* A Save button lights up while its form holds changes that haven't been saved yet. */
+button.dirty { background: var(--accent); border-color: var(--accent); color: #fff; box-shadow: 0 0 0 3px var(--accent-soft); }
+button.dirty::after { content: " •"; }
 button.danger { color: var(--bad, #c0392b); }
 button.danger:hover { border-color: var(--bad, #c0392b); }
 button.link { border: none; background: none; color: var(--accent); padding: 4px 6px; }
