@@ -72,6 +72,13 @@ export const DEFAULT_STUDY_LOCK: StudyLock = { on: false, minutes: DEFAULT_STUDY
  */
 export const isChurchHost = (domain: string): boolean => STUDY_SITE_ROOTS.some((r) => matches(domain, r));
 
+/**
+ * Claude / Anthropic hosts, kept reachable even on a locked device (alongside the church's sites), so
+ * Claude keeps working while a study lock is in force. Not counted as study time.
+ */
+export const ALWAYS_ALLOWED_ROOTS = ['anthropic.com', 'claude.ai', 'claude.com', 'claudeusercontent.com'];
+export const isAlwaysAllowedHost = (domain: string): boolean => ALWAYS_ALLOWED_ROOTS.some((r) => matches(domain, r));
+
 export interface StudyGateSource {
   /** Per-device study gates (from the blocking settings). */
   studyGates(): Record<string, StudyGate>;
@@ -198,7 +205,7 @@ export class StudyLockWatch {
   /** Should this lookup be blocked because the device is locked until the source studies? */
   blocks(domain: string, device: string, now = new Date()): boolean {
     if (!this.on || !this.devices.has(device)) return false;
-    if (isChurchHost(domain)) return false; // always let church/study sites through, so study can happen
+    if (isChurchHost(domain) || isAlwaysAllowedHost(domain)) return false; // church/study sites (so study can happen) and Claude/Anthropic always load
     if (localDate(now) !== this.date) return true; // a new day starts locked until study is done again
     return !this.earned;
   }

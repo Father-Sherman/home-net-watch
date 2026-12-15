@@ -198,6 +198,15 @@ describe('StudyLockWatch.blocks (household lock)', () => {
     expect(w.blocks('media2.ldscdn.org', PC, now)).toBe(false);
   });
 
+  it('always lets Claude/Anthropic through even on a locked device', () => {
+    const w = lockOf({}); // nobody has studied — everything else is locked
+    w.refresh(now);
+    expect(w.blocks('claude.ai', PC, now)).toBe(false);
+    expect(w.blocks('api.anthropic.com', PC, now)).toBe(false);
+    expect(w.blocks('claude.com', PHONE, now)).toBe(false);
+    expect(w.blocks('www.google.com', PC, now)).toBe(true); // but not everything
+  });
+
   it('brings the whole group online once the source (phone) earns its study', () => {
     const w = lockOf({ [PHONE]: minutes(todayStart + 3_600_000, 35) });
     w.refresh(now);
