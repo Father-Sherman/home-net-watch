@@ -53,6 +53,8 @@ export const isGatedByStudy = (domain: string): boolean => GATED_SUFFIXES.some((
  * one of the locked devices. This is stricter than a per-device {@link StudyGate} (which only holds
  * YouTube back): the whole internet is blocked on the listed devices until the study is earned.
  */
+export type LockMode = 'whitelist' | 'blacklist';
+
 export interface StudyLock {
   on: boolean;
   /** Study minutes the source device must earn before the locked devices come online. */
@@ -61,9 +63,19 @@ export interface StudyLock {
   source: string | null;
   /** Device keys held offline (church sites excepted) until the source earns its study. */
   devices: string[];
+  /**
+   * What "held" means until the study is earned:
+   *  - 'whitelist' (default): block everything except the church's sites and `allow`.
+   *  - 'blacklist': allow everything except `block`.
+   */
+  mode?: LockMode;
+  /** Whitelist mode: extra domains allowed while held (on top of the church's sites). */
+  allow?: string[];
+  /** Blacklist mode: domains blocked while held (everything else loads). */
+  block?: string[];
 }
 
-export const DEFAULT_STUDY_LOCK: StudyLock = { on: false, minutes: DEFAULT_STUDY_MINUTES, source: null, devices: [] };
+export const DEFAULT_STUDY_LOCK: StudyLock = { on: false, minutes: DEFAULT_STUDY_MINUTES, source: null, devices: [], mode: 'whitelist' };
 
 /**
  * Any host under the church's registrable domains. These stay reachable even on a locked device, so
@@ -73,10 +85,11 @@ export const DEFAULT_STUDY_LOCK: StudyLock = { on: false, minutes: DEFAULT_STUDY
 export const isChurchHost = (domain: string): boolean => STUDY_SITE_ROOTS.some((r) => matches(domain, r));
 
 /**
- * Claude / Anthropic hosts, kept reachable even on a locked device (alongside the church's sites), so
- * Claude keeps working while a study lock is in force. Not counted as study time.
+ * The default whitelist for a study lock: domains allowed on a held device on top of the church's
+ * sites, so Claude, Teams, Google and Pandora keep working. Seeds `StudyLock.allow`; the user edits the
+ * list from the dashboard afterwards. Not counted as study time.
  */
-export const ALWAYS_ALLOWED_ROOTS = [
+export const DEFAULT_LOCK_ALLOW = [
   // Claude / Anthropic
   'anthropic.com', 'claude.ai', 'claude.com', 'claudeusercontent.com',
   // Microsoft Teams (messaging + its sign-in)
@@ -86,7 +99,11 @@ export const ALWAYS_ALLOWED_ROOTS = [
   // Pandora
   'pandora.com', 'p-cdn.com',
 ];
-export const isAlwaysAllowedHost = (domain: string): boolean => ALWAYS_ALLOWED_ROOTS.some((r) => matches(domain, r));
+
+/** A study lock's mode and lists, with defaults filled in for a lock saved before these existed. */
+export const lockMode = (lock: StudyLock): LockMode => lock.mode ?? 'whitelist';
+export const lockAllow = (lock: StudyLock): string[] => lock.allow ?? DEFAULT_LOCK_ALLOW;
+export const lockBlock = (lock: StudyLock): string[] => lock.block ?? [];
 
 export interface StudyGateSource {
   /** Per-device study gates (from the blocking settings). */
@@ -191,6 +208,9 @@ export class StudyLockWatch {
   private earned = false;
   private devices = new Set<string>();
   private date = '';
+  private mode: LockMode = 'whitelist';
+  private allow: string[] = [];
+  private block: string[] = [];
 
   constructor(private readonly src: StudyLockSource) {}
 
@@ -201,6 +221,10 @@ export class StudyLockWatch {
       this.earned = s.earned;
       this.devices = new Set(s.devices);
       this.date = localDate(now);
+      const lock = this.src.studyLock();
+      this.mode = lockMode(lock);
+      this.allow = lockAllow(lock);
+      this.block = lockBlock(lock);
     } catch (e) {
       console.error('[study-lock]', (e as Error).message); // keep the last known state rather than stopping DNS
     }
@@ -214,8 +238,11 @@ export class StudyLockWatch {
   /** Should this lookup be blocked because the device is locked until the source studies? */
   blocks(domain: string, device: string, now = new Date()): boolean {
     if (!this.on || !this.devices.has(device)) return false;
-    if (isChurchHost(domain) || isAlwaysAllowedHost(domain)) return false; // church/study sites (so study can happen) and Claude/Anthropic always load
-    if (localDate(now) !== this.date) return true; // a new day starts locked until study is done again
-    return !this.earned;
+    // Studied enough today -> the whole group is online. A new day re-locks even before the next refresh.
+    if (this.earned && localDate(now) === this.date) return false;
+    // Held: the church's own sites always load so study can happen and lift the lock (no deadlock).
+    if (isChurchHost(domain)) return false;
+    if (this.mode === 'blacklist') return this.block.some((b) => matches(domain, b)); // allow all but the block list
+    return !this.allow.some((a) => matches(domain, a)); // whitelist: block all but the church + allow list
   }
 }

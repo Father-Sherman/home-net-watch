@@ -602,6 +602,14 @@ async function deviceView(key, params) {
     else saveLock({ on: false });
   });
   view.querySelectorAll('[data-sl]').forEach((cb) => cb.addEventListener('change', () => saveLock({ source: key, devices: checkedLock() })));
+  // Lock mode (whitelist/blacklist) + its editable site list.
+  view.querySelectorAll('input[name="slMode"]').forEach((r) => r.addEventListener('change', (e) => { if (e.target.checked) saveLock({ mode: e.target.value }); }));
+  view.querySelector('#slListForm')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const mode = view.querySelector('input[name="slMode"]:checked')?.value === 'blacklist' ? 'blacklist' : 'whitelist';
+    const lines = view.querySelector('#slList').value.split('\n').map((s) => s.trim()).filter(Boolean);
+    saveLock(mode === 'blacklist' ? { block: lines } : { allow: lines });
+  });
   view.querySelector('#date').addEventListener('change', (e) => { if (e.target.value) location.hash = link(new Date(e.target.value + 'T00:00')); });
   view.querySelector('#bg').addEventListener('change', (e) => { location.hash = link(day, e.target.checked); });
   view.querySelectorAll('[data-site]').forEach((tr) => tr.addEventListener('click', (e) => {
@@ -642,7 +650,7 @@ function scriptureStudyHtml(st, sl, thisKey, devs, devNm, isToday, viewerKey) {
     const slOn = lock.on && isSource;
     const chips = slOn ? `<div class="chips" style="margin-top:6px">${devs.map((x) => `
         <label class="chip" style="cursor:pointer"><input type="checkbox" data-sl="${esc(x.key)}" ${lock.devices.includes(x.key) ? 'checked' : ''}> ${esc(x.name)}${x.key === viewerKey ? ' (this device)' : ''}</label>`).join('') || '<span class="small">No other devices yet.</span>'}</div>` : '';
-    holdGroup = `<label class="toggle" style="margin-top:10px"><input type="checkbox" id="slOn" ${slOn ? 'checked' : ''}> Hold other devices offline (scripture sites only)</label>${chips}`;
+    holdGroup = `<label class="toggle" style="margin-top:10px"><input type="checkbox" id="slOn" ${slOn ? 'checked' : ''}> Hold other devices offline</label>${chips}${slOn ? lockModeHtml(lock) : ''}`;
   } else if (canLock && otherLock) {
     const who = devNm(lock.source);
     holdGroup = `<p class="small" style="margin-top:10px">Hold other devices offline — run by <a href="#/device/${encodeURIComponent(lock.source)}">${esc(who)}</a>'s study.</p>`;
@@ -685,6 +693,28 @@ function scriptureStudyHtml(st, sl, thisKey, devs, devNm, isToday, viewerKey) {
     ${holdGroup}
     ${status}
     ${heldNote}
+  </div>`;
+}
+
+/**
+ * Mode selector + editable list for a study lock's source device. Whitelist = block everything but the
+ * church sites + the allow list; blacklist = allow everything but the block list. The church's sites
+ * always load either way, so study can lift the lock.
+ */
+function lockModeHtml(lock) {
+  const mode = lock.mode === 'blacklist' ? 'blacklist' : 'whitelist';
+  const list = (mode === 'whitelist' ? lock.allow : lock.block) ?? [];
+  const label = mode === 'whitelist' ? 'Allowed sites — everything else is blocked' : 'Blocked sites — everything else loads';
+  return `<div class="sl-mode" style="margin-top:12px">
+    <p class="small" style="margin:0 0 6px"><strong>While those devices are held:</strong></p>
+    <label class="toggle" style="margin-top:4px"><input type="radio" name="slMode" value="whitelist" ${mode === 'whitelist' ? 'checked' : ''}> Block everything, allow only a list</label>
+    <label class="toggle" style="margin-top:4px"><input type="radio" name="slMode" value="blacklist" ${mode === 'blacklist' ? 'checked' : ''}> Allow everything, block only a list</label>
+    <form id="slListForm" style="margin-top:8px">
+      <label class="small" for="slList">${label} (one per line)</label>
+      <textarea id="slList" rows="6" spellcheck="false" style="width:100%;box-sizing:border-box;font:inherit;font-size:13px;margin-top:4px">${esc(list.join('\n'))}</textarea>
+      <div class="row" style="margin-top:6px"><button type="submit">Save</button>
+        <span class="small">The Church's scripture sites always load.</span></div>
+    </form>
   </div>`;
 }
 

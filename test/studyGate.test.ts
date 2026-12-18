@@ -210,6 +210,30 @@ describe('StudyLockWatch.blocks (household lock)', () => {
     expect(w.blocks('www.bing.com', PC, now)).toBe(true); // but not everything
   });
 
+  it('whitelist mode: an edited allow list replaces the defaults', () => {
+    const w = new StudyLockWatch(lockSource({ on: true, minutes: 30, source: PHONE, devices: [PC, PHONE], mode: 'whitelist', allow: ['example.com'] }, {}));
+    w.refresh(now);
+    expect(w.blocks('www.example.com', PC, now)).toBe(false); // on the edited list
+    expect(w.blocks('www.churchofjesuschrist.org', PC, now)).toBe(false); // church always loads
+    expect(w.blocks('claude.ai', PC, now)).toBe(true); // default was dropped when the list was edited
+    expect(w.blocks('www.bing.com', PC, now)).toBe(true);
+  });
+
+  it('blacklist mode: allows everything except the block list', () => {
+    const w = new StudyLockWatch(lockSource({ on: true, minutes: 30, source: PHONE, devices: [PC, PHONE], mode: 'blacklist', block: ['youtube.com', 'tiktok.com'] }, {}));
+    w.refresh(now);
+    expect(w.blocks('www.youtube.com', PC, now)).toBe(true); // on the block list
+    expect(w.blocks('www.tiktok.com', PHONE, now)).toBe(true);
+    expect(w.blocks('www.bing.com', PC, now)).toBe(false); // everything else loads
+    expect(w.blocks('api.weather.com', PC, now)).toBe(false);
+  });
+
+  it('blacklist mode: the church sites still load even if someone lists them', () => {
+    const w = new StudyLockWatch(lockSource({ on: true, minutes: 30, source: PHONE, devices: [PC, PHONE], mode: 'blacklist', block: ['churchofjesuschrist.org'] }, {}));
+    w.refresh(now);
+    expect(w.blocks('www.churchofjesuschrist.org', PC, now)).toBe(false);
+  });
+
   it('brings the whole group online once the source (phone) earns its study', () => {
     const w = lockOf({ [PHONE]: minutes(todayStart + 3_600_000, 35) });
     w.refresh(now);

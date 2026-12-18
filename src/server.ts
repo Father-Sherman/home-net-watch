@@ -9,7 +9,7 @@ import { approvalName, approvedAllows, cleanSite, STARTER_SITES, type BlockRule 
 import { APPS } from './domains';
 import { Auth } from './auth';
 import { limitKey, limitStatus, localDate, usedMinutes, type TimeLimit } from './timeLimits';
-import { DEFAULT_STUDY_MINUTES, DEFAULT_STUDY_LOCK, studyLockStatus, type StudyGate, type StudyLock } from './studyGate';
+import { DEFAULT_STUDY_MINUTES, DEFAULT_STUDY_LOCK, studyLockStatus, lockMode, lockAllow, lockBlock, type StudyGate, type StudyLock } from './studyGate';
 import { cleanIp, isLocalAddress } from './dnsProxy';
 import { sanitizeDeviceSetting, sanitizeSettings, statsAreFresh, isDefaultSetting, type ShaperSettings, type ShaperStats, type EnrollStatus } from './shaper';
 
@@ -429,11 +429,17 @@ export function createHandler(
           const settings = store.blockSettings();
           const cur = settings.studyLock ?? DEFAULT_STUDY_LOCK;
           const knownKey = (k: unknown): k is string => typeof k === 'string' && !!store.device(k);
+          const cleanHosts = (v: unknown): string[] | undefined => Array.isArray(v)
+            ? [...new Set((v as unknown[]).filter((x): x is string => typeof x === 'string').map((x) => x.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '')).filter((x) => x && x.length <= 253))].slice(0, 500)
+            : undefined;
           const next: StudyLock = {
             on: typeof b.on === 'boolean' ? b.on : cur.on,
             minutes: Number.isFinite(b.minutes) ? Math.max(1, Math.min(600, Math.round(b.minutes))) : cur.minutes,
             source: b.source === null ? null : knownKey(b.source) ? b.source : cur.source,
             devices: Array.isArray(b.devices) ? [...new Set<string>((b.devices as unknown[]).filter(knownKey))].slice(0, 200) : cur.devices,
+            mode: b.mode === 'whitelist' || b.mode === 'blacklist' ? b.mode : lockMode(cur),
+            allow: b.allow !== undefined ? (cleanHosts(b.allow) ?? []) : lockAllow(cur),
+            block: b.block !== undefined ? (cleanHosts(b.block) ?? []) : lockBlock(cur),
           };
           store.setBlockSettings({ ...settings, studyLock: next });
           onBlockingChanged();
@@ -642,7 +648,9 @@ function deviceStudy(store: Store, key: string) {
 /** The household study lock and today's live status (the source's study minutes, locked or not). */
 function studyLockInfo(store: Store) {
   const settings = store.blockSettings();
-  const lock = settings.studyLock ?? DEFAULT_STUDY_LOCK;
+  const stored = settings.studyLock ?? DEFAULT_STUDY_LOCK;
+  // Resolve mode/allow/block defaults so the dashboard always gets concrete values to edit.
+  const lock = { ...stored, mode: lockMode(stored), allow: lockAllow(stored), block: lockBlock(stored) };
   const status = studyLockStatus({ studyLock: () => lock, studyGates: () => settings.studyGate ?? {}, studyHits: (from) => store.studyHits(from) });
   return { lock, status };
 }
