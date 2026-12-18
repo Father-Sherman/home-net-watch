@@ -83,6 +83,8 @@ export const ALWAYS_ALLOWED_ROOTS = [
   'teams.microsoft.com', 'teams.live.com', 'cloud.microsoft', 'skype.com', 'microsoftonline.com',
   // Google
   'google.com', 'gstatic.com',
+  // Pandora
+  'pandora.com', 'p-cdn.com',
 ];
 export const isAlwaysAllowedHost = (domain: string): boolean => ALWAYS_ALLOWED_ROOTS.some((r) => matches(domain, r));
 

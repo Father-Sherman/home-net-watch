@@ -206,6 +206,7 @@ describe('StudyLockWatch.blocks (household lock)', () => {
     expect(w.blocks('claude.com', PHONE, now)).toBe(false);
     expect(w.blocks('teams.microsoft.com', PC, now)).toBe(false);
     expect(w.blocks('www.google.com', PC, now)).toBe(false);
+    expect(w.blocks('www.pandora.com', PC, now)).toBe(false);
     expect(w.blocks('www.bing.com', PC, now)).toBe(true); // but not everything
   });
 
