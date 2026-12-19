@@ -1334,7 +1334,7 @@ async function bandwidthView() {
       // Every steerable device is auto-managed at P3; the controls just set overrides.
       const c = settings.devices[key] || { priority: 3, downKbit: null, upKbit: null };
       const prioOpts = [1, 2, 3, 4, 5].map((n) => `<option value="${n}" ${(c.priority || 3) === n ? 'selected' : ''}>P${n}</option>`).join('');
-      controls = `<select class="bw-prio" title="Priority (1 = highest)">${prioOpts}</select>
+      controls = `<select class="bw-prio" title="Priority. P1 is guaranteed 90% of the line when it's busy (and can use all of it when nothing else needs it); P2–P5 share what's left, higher first.">${prioOpts}</select>
         <input type="number" min="0.064" step="0.5" class="bw-down-cap" value="${kbitToMbps(c.downKbit)}" placeholder="↓ cap" title="Download cap (Mbps)" style="width:5.6em">
         <input type="number" min="0.064" step="0.5" class="bw-up-cap" value="${kbitToMbps(c.upKbit)}" placeholder="↑ cap" title="Upload cap (Mbps)" style="width:5.6em">`;
     } else {
@@ -1393,7 +1393,7 @@ async function bandwidthView() {
         <label>↓ <input type="number" id="bw-downlink" min="1" step="1" value="${settings.downlinkKbit ? Math.round(settings.downlinkKbit / 1000) : ''}" placeholder="200" style="width:4.5em"></label>
         <label>↑ <input type="number" id="bw-uplink" min="1" step="1" value="${settings.uplinkKbit ? Math.round(settings.uplinkKbit / 1000) : ''}" placeholder="20" style="width:4.5em"></label>
       </div>
-      <div class="hint small" style="margin-top:6px;color:var(--muted)">When on, every device is managed at P3 — set a priority or cap only where you want to change it.</div>
+      <div class="hint small" style="margin-top:6px;color:var(--muted)">When on, every device is managed at P3 — set a priority or cap only where you want to change it. A P1 device is guaranteed 90% of the line whenever it's busy (and can use all of it when nothing else needs it).</div>
     </div>
     <div id="bw-cards"></div>`;
 

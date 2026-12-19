@@ -56,6 +56,12 @@ RESTORE_BURSTS = 5         # corrective ARP packets sent per side on a clean sto
 # decision) forms on the Pi, not at the modem. Without this headroom the modem is
 # the bottleneck and priority can't do anything. Per-device caps stay exact.
 PIPE_HEADROOM = 0.92
+# Priority tiers. A device at PRIORITY_TIER (1) joins the "priority pool", which is
+# guaranteed PRIORITY_POOL_SHARE of each pipe (90%) whenever the line is contended;
+# every other device shares the remaining 10% ("normal pool"). Either pool can still
+# burst to the whole pipe when the other side is idle, so no bandwidth is wasted.
+PRIORITY_TIER = 1
+PRIORITY_POOL_SHARE = 0.90
 
 MAC_RE = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
 IP_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
@@ -361,18 +367,25 @@ class Sysctls:
 #
 #   root 1:1
 #    |- download pipe 1:10  (ceil = real downlink)   <- packets to a LAN device
-#    |   |- 1:11  default-down  (prio 6, the Pi's own + unmanaged traffic)
-#    |   |- 1:40,1:42,...  one per enrolled device   (prio = device.priority)
+#    |   |- priority pool 1:12  (rate 90% of pipe, ceil = pipe)
+#    |   |   |- 1:40,1:44,...  one leaf per PRIORITY-1 device
+#    |   |- normal pool   1:13  (rate 10% of pipe, ceil = pipe)
+#    |       |- 1:11  default-down  (prio 6, the Pi's own + unmanaged traffic)
+#    |       |- 1:42,1:46,...  one leaf per non-priority-1 device (prio = device.priority)
 #    |- upload pipe   1:20  (ceil = real uplink)      <- packets from a LAN device
-#        |- 1:21  default-up    (prio 6)
-#        |- 1:41,1:43,...  one per enrolled device    (prio = device.priority)
+#        |- priority pool 1:22  (rate 90% of pipe) -> priority-1 device upload leaves
+#        |- normal pool   1:23  (rate 10% of pipe) -> 1:21 default-up + other upload leaves
 #
-# Each device's leaves have a tiny guaranteed rate and a ceiling of the whole pipe
-# (or its cap). On a busy line HTB serves the lowest-prio-number classes first, so a
-# priority-1 device grabs all the spare capacity while a priority-5 device (and the
-# default class) get only the scraps - which is how one device is favored and the
-# others starved. Priority only means something when the pipe ceilings are set to
-# the real line speed; otherwise the pipes sit at 1 Gbit and nothing ever contends.
+# The two pools are the whole mechanism. Under contention HTB honours each pool's
+# guaranteed rate, so the priority pool gets 90% of the pipe and the normal pool 10%;
+# but each pool's ceiling is the full pipe, so whichever side is idle lets the other
+# burst to 100% (no bandwidth wasted). Within a pool, leaves are ordered by prio, so a
+# priority-2 device still beats a priority-3 device for the normal pool's share. A
+# device's leaf has a tiny guaranteed rate (so a starved class still passes acks/DNS)
+# and a ceiling of the whole pipe (or its own cap). With NO priority-1 device the
+# priority pool is empty and the normal pool gets the whole pipe - back to plain
+# prio ordering. Priority only bites when the pipe ceilings are the real line speed;
+# otherwise the pipes sit at 1 Gbit and nothing ever contends.
 
 class Shaper:
     def __init__(self, iface: str, downlink_kbit: int, uplink_kbit: int,
@@ -402,7 +415,20 @@ class Shaper:
         # Explicit quantum (~1 MTU) on every class so HTB does not warn about, or
         # mis-size, the quantum it would otherwise derive from the rate.
         q = ["quantum", "1514"]
-        # Unmatched packets (non-IP) fall to the default-up leaf.
+        # tiny guaranteed floors so a starved class still passes acks/DNS
+        floor_d = max(64, down // 1000)
+        floor_u = max(64, up // 1000)
+        # Split each pipe into a priority pool and a normal pool. The priority pool is
+        # guaranteed 90% of the pipe when at least one priority-1 device is enrolled;
+        # otherwise it is empty and the normal pool gets the whole pipe. Both pools
+        # ceil at the full pipe, so whichever is idle lets the other burst to 100%.
+        has_priority = any(d.priority == PRIORITY_TIER for d in devices)
+        pshare = PRIORITY_POOL_SHARE if has_priority else 0.0
+        pri_down = max(floor_d, int(down * pshare))
+        nor_down = max(floor_d, down - pri_down)
+        pri_up = max(floor_u, int(up * pshare))
+        nor_up = max(floor_u, up - pri_up)
+        # Unmatched packets (non-IP) fall to the default-up leaf (1:21, in the normal pool).
         self._tc(["qdisc", "add", "dev", self.iface, "root", "handle", "1:", "htb", "default", "21"])
         self._tc(["class", "add", "dev", self.iface, "parent", "1:", "classid", "1:1",
                   "htb", "rate", f"{total}kbit", "ceil", f"{total}kbit"] + q)
@@ -411,13 +437,19 @@ class Shaper:
                   "htb", "rate", f"{down}kbit", "ceil", f"{down}kbit"] + q)
         self._tc(["class", "add", "dev", self.iface, "parent", "1:1", "classid", "1:20",
                   "htb", "rate", f"{up}kbit", "ceil", f"{up}kbit"] + q)
-        # tiny guaranteed floors so a starved class still passes acks/DNS
-        floor_d = max(64, down // 1000)
-        floor_u = max(64, up // 1000)
-        # lowest-priority default leaves (the Pi's own traffic, unmanaged LAN traffic)
-        self._tc(["class", "add", "dev", self.iface, "parent", "1:10", "classid", "1:11",
+        # priority pool (1:12/1:22) and normal pool (1:13/1:23) under each pipe
+        self._tc(["class", "add", "dev", self.iface, "parent", "1:10", "classid", "1:12",
+                  "htb", "rate", f"{pri_down}kbit", "ceil", f"{down}kbit", "prio", "1"] + q)
+        self._tc(["class", "add", "dev", self.iface, "parent", "1:10", "classid", "1:13",
+                  "htb", "rate", f"{nor_down}kbit", "ceil", f"{down}kbit", "prio", "5"] + q)
+        self._tc(["class", "add", "dev", self.iface, "parent", "1:20", "classid", "1:22",
+                  "htb", "rate", f"{pri_up}kbit", "ceil", f"{up}kbit", "prio", "1"] + q)
+        self._tc(["class", "add", "dev", self.iface, "parent", "1:20", "classid", "1:23",
+                  "htb", "rate", f"{nor_up}kbit", "ceil", f"{up}kbit", "prio", "5"] + q)
+        # lowest-priority default leaves (the Pi's own + unmanaged LAN traffic), in the normal pool
+        self._tc(["class", "add", "dev", self.iface, "parent", "1:13", "classid", "1:11",
                   "htb", "rate", f"{floor_d}kbit", "ceil", f"{down}kbit", "prio", "6"] + q)
-        self._tc(["class", "add", "dev", self.iface, "parent", "1:20", "classid", "1:21",
+        self._tc(["class", "add", "dev", self.iface, "parent", "1:23", "classid", "1:21",
                   "htb", "rate", f"{floor_u}kbit", "ceil", f"{up}kbit", "prio", "6"] + q)
         self._tc(["qdisc", "add", "dev", self.iface, "parent", "1:11", "fq_codel"])
         self._tc(["qdisc", "add", "dev", self.iface, "parent", "1:21", "fq_codel"])
@@ -434,10 +466,14 @@ class Shaper:
             down_ceil = min(dev.down_kbit or down, down)
             up_ceil = min(dev.up_kbit or up, up)
             prio = str(dev.priority)
-            # download leaf under the download pipe, upload leaf under the upload pipe
-            self._tc(["class", "add", "dev", self.iface, "parent", "1:10", "classid", f"1:{cid}",
+            # a priority-1 device's leaves live in the priority pool; everyone else in the normal pool
+            in_priority = dev.priority == PRIORITY_TIER
+            down_parent = "1:12" if in_priority else "1:13"
+            up_parent = "1:22" if in_priority else "1:23"
+            # download leaf under the download pipe's pool, upload leaf under the upload pipe's pool
+            self._tc(["class", "add", "dev", self.iface, "parent", down_parent, "classid", f"1:{cid}",
                       "htb", "rate", f"{floor_d}kbit", "ceil", f"{down_ceil}kbit", "prio", prio] + q)
-            self._tc(["class", "add", "dev", self.iface, "parent", "1:20", "classid", f"1:{cid+1}",
+            self._tc(["class", "add", "dev", self.iface, "parent", up_parent, "classid", f"1:{cid+1}",
                       "htb", "rate", f"{floor_u}kbit", "ceil", f"{up_ceil}kbit", "prio", prio] + q)
             self._tc(["qdisc", "add", "dev", self.iface, "parent", f"1:{cid}", "fq_codel"])
             self._tc(["qdisc", "add", "dev", self.iface, "parent", f"1:{cid+1}", "fq_codel"])
