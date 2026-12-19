@@ -1297,6 +1297,26 @@ async function bandwidthView() {
   const memberSig = () => devices.filter((d) => !d.hidden).map((d) => d.key).sort().join(',');
   const editing = () => view.contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName || '');
 
+  // Rolling per-device history for the "last minute" chart: one sample per poll.
+  const bwHist = new Map();     // key -> [{ at, down, up }]
+  const BW_WINDOW_MS = 60000;
+  let bwDir = 'down';           // which direction the chart shows
+  function recordBw(now) {
+    for (const d of devices) {
+      if (d.hidden) continue;
+      const r = liveByKey.get(d.key) || { down: 0, up: 0 };
+      let arr = bwHist.get(d.key);
+      if (!arr) { arr = []; bwHist.set(d.key, arr); }
+      arr.push({ at: now, down: r.down || 0, up: r.up || 0 });
+      while (arr.length && now - arr[0].at > BW_WINDOW_MS) arr.shift();
+    }
+  }
+  const avgBw = (key) => {
+    const arr = bwHist.get(key) || [];
+    if (!arr.length) return 0;
+    return arr.reduce((a, s) => a + (bwDir === 'down' ? s.down : s.up), 0) / arr.length;
+  };
+
   // Order by who used bandwidth most recently (then biggest, then name). Devices that
   // haven't used any this session sink to the bottom alphabetically.
   const shownKeys = () => devices.filter((d) => !d.hidden).map((d) => d.key).sort((a, b) => {
@@ -1383,6 +1403,43 @@ async function bandwidthView() {
     });
   }
 
+  // "Last minute" chart: each active device's average throughput over the window, drawn
+  // against the line capacity, with a tick marking the device's cap (getting vs cap).
+  function renderBwChart() {
+    const host = view.querySelector('#bw-chart');
+    if (!host) return;
+    const scaleKbit = (bwDir === 'down' ? settings.downlinkKbit : settings.uplinkKbit) || 0;
+    const rows = devices.filter((d) => !d.hidden).map((d) => ({ key: d.key, avg: avgBw(d.key) }))
+      .filter((x) => x.avg > THRESH).sort((a, b) => b.avg - a.avg);
+    const scaleBps = (scaleKbit ? scaleKbit * 1000 : Math.max(1, ...rows.map((r) => r.avg)) * 1.15) || 1;
+    const toggle = `<span class="bwc-toggle small">
+        <button class="${bwDir === 'down' ? 'on' : ''}" data-dir="down">↓ Download</button><button class="${bwDir === 'up' ? 'on' : ''}" data-dir="up">↑ Upload</button>
+      </span>`;
+    let body;
+    if (!rows.length) {
+      body = `<p class="small" style="color:var(--muted);margin:8px 2px 0">No ${bwDir === 'down' ? 'download' : 'upload'} traffic in the last minute.</p>`;
+    } else {
+      body = rows.map(({ key, avg }) => {
+        const capKbit = bwDir === 'down' ? settings.devices[key]?.downKbit : settings.devices[key]?.upKbit;
+        const fillPct = Math.max(0, Math.min(100, (avg / scaleBps) * 100));
+        const capPct = capKbit ? Math.min(100, ((capKbit * 1000) / scaleBps) * 100) : null;
+        const pinned = capKbit && avg >= capKbit * 1000 * 0.9; // sitting at (or near) its cap
+        const marker = capPct != null ? `<span class="bwc-cap" style="left:${capPct.toFixed(1)}%" title="Cap ${kbitToMbps(capKbit)} Mbps"></span>` : '';
+        return `<div class="bwc-row">
+          <span class="bwc-name" title="${esc(nameOf(key))}">${esc(nameOf(key))}</span>
+          <span class="bwc-bar${pinned ? ' pinned' : ''}"><span class="bwc-fill" style="width:${fillPct.toFixed(1)}%"></span>${marker}</span>
+          <span class="bwc-val small">${fmtRate(avg)} <span style="color:var(--muted)">/ ${capKbit ? kbitToMbps(capKbit) + ' cap' : 'no cap'}</span></span>
+        </div>`;
+      }).join('');
+    }
+    host.innerHTML = `<div class="row" style="align-items:center;gap:8px">
+        <strong>Last minute · getting vs cap</strong><span style="flex:1"></span>${toggle}
+      </div>
+      <div class="small" style="color:var(--muted);margin:2px 0 6px">${scaleKbit ? `full width = your ${Math.round(scaleKbit / 1000)} Mbps line` : 'scaled to the busiest device'} · the tick marks each device’s cap</div>
+      ${body}`;
+    host.querySelectorAll('.bwc-toggle button').forEach((b) => b.addEventListener('click', () => { bwDir = b.dataset.dir; renderBwChart(); }));
+  }
+
   view.innerHTML = `
     <h1>Bandwidth</h1>
     <p class="sub">Every device and what it's using. Give any device a priority or a cap.</p>
@@ -1395,6 +1452,7 @@ async function bandwidthView() {
       </div>
       <div class="hint small" style="margin-top:6px;color:var(--muted)">When on, every device is managed at P3 — set a priority or cap only where you want to change it. A P1 device is guaranteed 90% of the line whenever it's busy (and can use all of it when nothing else needs it).</div>
     </div>
+    <div id="bw-chart" class="panel" style="margin:8px 0;padding:10px"></div>
     <div id="bw-cards"></div>`;
 
   view.querySelector('#bw-enabled').onchange = async (e) => {
@@ -1425,6 +1483,7 @@ async function bandwidthView() {
         liveByKey = new Map((data.devices || []).map((d) => [d.key, { down: d.downBitsPerSec, up: d.upBitsPerSec, conns: d.conns, ip: d.ip }]));
         const now = Date.now();
         for (const [key, r] of liveByKey) if (r.down + r.up > THRESH) lastRate.set(key, { down: r.down, up: r.up, at: now });
+        recordBw(now);
       }
     } catch { /* keep last numbers */ }
     if (tick++ % 4 === 0) {
@@ -1434,7 +1493,7 @@ async function bandwidthView() {
           statusByKey = new Map((sh.status || []).map((x) => [x.key, x]));
           const before = Object.keys(settings.devices).sort().join(',');
           Object.assign(settings, sh.settings);
-          if (Object.keys(sh.settings.devices).sort().join(',') !== before && !editing()) { renderCards(); return; }
+          if (Object.keys(sh.settings.devices).sort().join(',') !== before && !editing()) { renderCards(); renderBwChart(); return; }
         }
       } catch { /* ignore */ }
     }
@@ -1443,6 +1502,7 @@ async function bandwidthView() {
     const reorder = memberSig() !== lastMembers || Date.now() - lastOrderAt > 60000;
     if (reorder && !editing()) renderCards();
     else updateNumbers();
+    renderBwChart();
   };
   await poll();
   liveTimer = setInterval(poll, 2500);

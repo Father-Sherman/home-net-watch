@@ -118,6 +118,19 @@ button.link { border: none; background: none; color: var(--accent); padding: 4px
 .ubar { height: 7px; border-radius: 5px; background: var(--line); overflow: hidden; margin: 2px 0 6px; }
 .ubar span { display: block; height: 100%; background: var(--accent); border-radius: 5px; transition: width .4s ease; }
 .bw-live { font-variant-numeric: tabular-nums; }
+/* Bandwidth "last minute" chart (getting vs cap) */
+.bwc-row { display: flex; align-items: center; gap: 10px; padding: 3px 2px; }
+.bwc-name { flex: 0 0 9em; width: 9em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+.bwc-bar { position: relative; flex: 1; height: 14px; background: var(--line); border-radius: 7px; }
+.bwc-fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); border-radius: 7px; transition: width .4s ease; }
+.bwc-bar.pinned .bwc-fill { background: #e0a400; }
+.bwc-cap { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--text); opacity: .65; border-radius: 1px; }
+.bwc-val { flex: 0 0 9.5em; width: 9.5em; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.bwc-toggle { display: inline-flex; }
+.bwc-toggle button { background: var(--line); border: none; color: var(--muted); padding: 2px 9px; cursor: pointer; font: inherit; font-size: 12px; }
+.bwc-toggle button:first-child { border-radius: 6px 0 0 6px; }
+.bwc-toggle button:last-child { border-radius: 0 6px 6px 0; }
+.bwc-toggle button.on { background: var(--accent); color: #fff; }
 input[type=number] { font: inherit; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
 input[type=text], input[type=search], input[type=date], input[type=password], select {
   font: inherit; padding: 7px 10px; border-radius: 8px;
